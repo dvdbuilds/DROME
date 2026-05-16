@@ -1,0 +1,1 @@
+export { parseNaturalText } from './nlp';

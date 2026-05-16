@@ -1,50 +1,105 @@
-# Welcome to your Expo app 👋
+# DROME
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+Mobile-first productivity app built with Expo, React Native, and TypeScript.
 
-## Get started
+## Philosophy
 
-1. Install dependencies
+Low friction, calm UX, minimal surface area, AI-assisted workflows, and a structure that scales with a solo developer.
+
+## Prerequisites
+
+- Node.js 20+
+- npm or yarn
+- [Expo Go](https://expo.dev/go) or a [development build](https://docs.expo.dev/develop/development-builds/introduction/)
+
+## Setup
+
+1. Install dependencies:
 
    ```bash
    npm install
    ```
 
-2. Start the app
+   Prefer aligning native module versions with the SDK:
+
+   ```bash
+   npx expo install
+   ```
+
+2. Copy environment template:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+3. Add app icons under `assets/images/` (see `app.json` paths) if not already present.
+
+4. Start the dev server:
 
    ```bash
    npx expo start
    ```
 
-In the output, you'll find options to open the app in a
+## Project structure
 
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
+| Path | Purpose |
+|------|---------|
+| `app/` | Expo Router routes and layouts |
+| `components/` | Reusable UI and providers |
+| `utils/` | Pure helpers, env, i18n |
+| `services/` | App services (Supabase, analytics, notifications) |
+| `ai/` | On-device NLP and future AI helpers |
+| `models/` | Shared types and schemas |
+| `integrations/` | Third-party adapters |
+| `scripts/` | Maintenance scripts |
+| `supabase/functions/` | Edge functions |
+| `assets/` | Images, fonts, static files |
 
-You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
+Path alias: `@/*` → project root (see `tsconfig.json`).
 
-## Get a fresh project
+## Scripts
 
-When you're ready, run:
+| Command | Description |
+|---------|-------------|
+| `npm start` | Start Expo dev server |
+| `npm run ios` | Open iOS simulator |
+| `npm run android` | Open Android emulator |
+| `npm run lint` | Run ESLint |
+| `npm run typecheck` | Run TypeScript |
 
-```bash
-npm run reset-project
-```
+## Native builds
 
-This command will move the starter code to the **app-example** directory and create a blank **app** directory where you can start developing.
+Sentry is configured via the `@sentry/react-native/expo` plugin in `app.json`. Update `organization` and `project` to match your Sentry project before running `eas build`.
 
-## Learn more
+Background fetch and push notifications require a development build (not Expo Go).
 
-To learn more about developing your project with Expo, look at the following resources:
+## Supabase
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
+1. Copy `.env.example` to `.env` and set `EXPO_PUBLIC_SUPABASE_ANON_KEY`.
+2. Run `supabase/schema.sql` in the [Supabase SQL Editor](https://supabase.com/dashboard/project/_/sql) for your project.
+3. Import the client anywhere:
 
-## Join the community
+   ```ts
+   import { supabase } from '@/utils/supabase';
+   ```
 
-Join our community of developers creating universal apps.
+`breakdown_cache` is a shared read-only table from the client (writes use the service role via Edge Functions).
 
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+Run `supabase/migrations/002_auth_account_deletion.sql` after the main schema for account deletion and OAuth-related policies.
+
+### Auth
+
+- `utils/auth.js` — sign up/in, OAuth (Apple, Google), sign out, account deletion
+- `utils/AuthContext.js` — session state, profile, redirects to `/(onboarding)` when signed out
+
+Configure OAuth redirect URL in Supabase Dashboard → Authentication → URL Configuration:
+
+- `drome://`
+
+Enable Apple and Google providers in Authentication → Providers.
+
+## Bundle identifiers
+
+- iOS: `com.dvdbuilds.drome`
+- Android: `com.dvdbuilds.drome`
+- Deep link scheme: `drome://`

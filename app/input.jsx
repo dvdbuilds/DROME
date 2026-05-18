@@ -58,6 +58,10 @@ const ESTIMATES = [
   { label: 'Custom', value: 'custom' },
 ];
 
+function createDraftId() {
+  return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
 function todayDueDate() {
   const date = new Date();
   date.setHours(23, 59, 59, 999);
@@ -75,6 +79,7 @@ export default function TaskInputScreen() {
   const [priority, setPriority] = useState('critical');
   const [estimate, setEstimate] = useState('1h');
   const [schedule] = useState('Today');
+  const [drafts, setDrafts] = useState([]);
   const [isSaving, setIsSaving] = useState(false);
   const [message, setMessage] = useState(null);
 
@@ -83,7 +88,15 @@ export default function TaskInputScreen() {
     [priority],
   );
 
-  async function onAddTask() {
+  function resetForm() {
+    setTitle('');
+    setCategory('focus');
+    setPriority('critical');
+    setEstimate('1h');
+    inputRef.current?.focus();
+  }
+
+  function onAddDraft() {
     const taskTitle = title.trim();
 
     if (!taskTitle) {
@@ -92,34 +105,88 @@ export default function TaskInputScreen() {
       return;
     }
 
+    setMessage(null);
+    setDrafts((items) => [
+      ...items,
+      {
+        id: createDraftId(),
+        title: taskTitle,
+        category,
+        priority,
+        difficulty: priorityMeta.difficulty,
+        estimate,
+        schedule,
+      },
+    ]);
+    resetForm();
+  }
+
+  function updateDraftTitle(id, nextTitle) {
+    setDrafts((items) =>
+      items.map((item) => (item.id === id ? { ...item, title: nextTitle } : item)),
+    );
+  }
+
+  function removeDraft(id) {
+    setDrafts((items) => items.filter((item) => item.id !== id));
+  }
+
+  function moveDraft(id, direction) {
+    setDrafts((items) => {
+      const index = items.findIndex((item) => item.id === id);
+      const nextIndex = index + direction;
+      if (index < 0 || nextIndex < 0 || nextIndex >= items.length) {
+        return items;
+      }
+
+      const next = [...items];
+      const [item] = next.splice(index, 1);
+      next.splice(nextIndex, 0, item);
+      return next;
+    });
+  }
+
+  async function onSaveDrafts() {
     if (!user?.id) {
-      setMessage('Sign in again to add a task.');
+      setMessage('Sign in again to add tasks.');
+      return;
+    }
+
+    const validDrafts = drafts
+      .map((draft) => ({ ...draft, title: draft.title.trim() }))
+      .filter((draft) => draft.title.length > 0);
+
+    if (validDrafts.length === 0) {
+      setMessage('Add at least one task first.');
+      inputRef.current?.focus();
       return;
     }
 
     setIsSaving(true);
     setMessage(null);
 
-    const { error } = await supabase.from('tasks').insert({
+    const rows = validDrafts.map((draft) => ({
       user_id: user.id,
-      title: taskTitle,
-      category,
-      importance: priority,
-      difficulty: priorityMeta.difficulty,
-      type: `estimate_${estimate}`,
+      title: draft.title,
+      category: draft.category,
+      importance: draft.priority,
+      difficulty: draft.difficulty,
+      type: `estimate_${draft.estimate}`,
       source: 'manual_input',
       status: 'active',
-      due_date: schedule === 'Today' ? todayDueDate() : null,
+      due_date: draft.schedule === 'Today' ? todayDueDate() : null,
       is_actionable: true,
-    });
+    }));
+
+    const { error } = await supabase.from('tasks').insert(rows);
 
     setIsSaving(false);
 
     if (error) {
       if (__DEV__) {
-        console.warn('[input] add task failed:', error.message ?? error);
+        console.warn('[input] add tasks failed:', error.message ?? error);
       }
-      setMessage('Could not add task. Try again.');
+      setMessage('Could not add tasks. Try again.');
       return;
     }
 
@@ -318,6 +385,79 @@ export default function TaskInputScreen() {
           shadowRadius: 18,
           shadowOffset: { width: 0, height: 0 },
         },
+        draftHeader: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          marginTop: 8,
+          marginBottom: 10,
+        },
+        draftCount: {
+          fontFamily: TYPE.medium,
+          fontSize: 12,
+          fontWeight: '600',
+          color: UI.text,
+        },
+        draftHint: {
+          fontFamily: TYPE.sans,
+          fontSize: 10,
+          color: UI.faint,
+        },
+        draftCard: {
+          borderRadius: 14,
+          padding: 12,
+          marginBottom: 10,
+          backgroundColor: UI.panel,
+          borderWidth: 1,
+          borderColor: UI.border,
+        },
+        draftTop: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 8,
+          marginBottom: 8,
+        },
+        draftInput: {
+          flex: 1,
+          minHeight: 34,
+          borderRadius: 10,
+          paddingHorizontal: 10,
+          paddingVertical: 7,
+          backgroundColor: 'rgba(255, 255, 255, 0.04)',
+          borderWidth: 1,
+          borderColor: UI.border,
+          fontFamily: TYPE.sans,
+          fontSize: 13,
+          color: UI.text,
+        },
+        iconMini: {
+          width: 30,
+          height: 30,
+          borderRadius: 15,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: 'rgba(255, 255, 255, 0.045)',
+          borderWidth: 1,
+          borderColor: UI.border,
+        },
+        draftMeta: {
+          flexDirection: 'row',
+          flexWrap: 'wrap',
+          gap: 6,
+        },
+        draftPill: {
+          paddingHorizontal: 8,
+          paddingVertical: 5,
+          borderRadius: 8,
+          backgroundColor: 'rgba(255, 255, 255, 0.04)',
+          borderWidth: 1,
+          borderColor: UI.border,
+        },
+        draftPillText: {
+          fontFamily: TYPE.sans,
+          fontSize: 9,
+          color: UI.muted,
+        },
         message: {
           minHeight: 18,
           textAlign: 'center',
@@ -352,7 +492,8 @@ export default function TaskInputScreen() {
     [insets],
   );
 
-  const canSubmit = title.trim().length > 0 && !isSaving;
+  const canAddDraft = title.trim().length > 0 && !isSaving;
+  const canSaveDrafts = drafts.length > 0 && !isSaving;
 
   return (
     <KeyboardAvoidingView
@@ -462,20 +603,83 @@ export default function TaskInputScreen() {
         <Text style={stylesThemed.message}>{message ?? ' '}</Text>
 
         <Pressable
-          style={[stylesThemed.cta, !canSubmit && stylesThemed.ctaDisabled]}
-          onPress={onAddTask}
-          disabled={!canSubmit}>
+          style={[stylesThemed.cta, !canAddDraft && stylesThemed.ctaDisabled]}
+          onPress={onAddDraft}
+          disabled={!canAddDraft}>
           <View style={stylesThemed.ctaContent}>
-            {isSaving ? (
-              <ActivityIndicator color="#07111E" />
-            ) : (
-              <>
-                <Text style={stylesThemed.ctaText}>Add Task</Text>
-                <Feather name="check-circle" size={16} color="#07111E" />
-              </>
-            )}
+            <Text style={stylesThemed.ctaText}>Add Task</Text>
+            <Feather name="plus-circle" size={16} color="#07111E" />
           </View>
         </Pressable>
+
+        {drafts.length > 0 ? (
+          <>
+            <View style={stylesThemed.draftHeader}>
+              <Text style={stylesThemed.draftCount}>
+                {drafts.length} {drafts.length === 1 ? 'task' : 'tasks'} ready
+              </Text>
+              <Text style={stylesThemed.draftHint}>Edit before saving</Text>
+            </View>
+
+            {drafts.map((draft, index) => (
+              <View key={draft.id} style={stylesThemed.draftCard}>
+                <View style={stylesThemed.draftTop}>
+                  <TextInput
+                    value={draft.title}
+                    onChangeText={(nextTitle) => updateDraftTitle(draft.id, nextTitle)}
+                    placeholder="Task title"
+                    placeholderTextColor="rgba(244, 247, 255, 0.32)"
+                    style={stylesThemed.draftInput}
+                  />
+                  <Pressable
+                    style={stylesThemed.iconMini}
+                    disabled={index === 0}
+                    onPress={() => moveDraft(draft.id, -1)}>
+                    <Feather name="arrow-up" size={13} color={index === 0 ? UI.faint : UI.muted} />
+                  </Pressable>
+                  <Pressable
+                    style={stylesThemed.iconMini}
+                    disabled={index === drafts.length - 1}
+                    onPress={() => moveDraft(draft.id, 1)}>
+                    <Feather
+                      name="arrow-down"
+                      size={13}
+                      color={index === drafts.length - 1 ? UI.faint : UI.muted}
+                    />
+                  </Pressable>
+                  <Pressable style={stylesThemed.iconMini} onPress={() => removeDraft(draft.id)}>
+                    <Feather name="x" size={14} color={UI.muted} />
+                  </Pressable>
+                </View>
+                <View style={stylesThemed.draftMeta}>
+                  {[draft.category, draft.priority, draft.estimate, draft.schedule].map((item) => (
+                    <View key={item} style={stylesThemed.draftPill}>
+                      <Text style={stylesThemed.draftPillText}>{item}</Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            ))}
+
+            <Pressable
+              style={[stylesThemed.cta, !canSaveDrafts && stylesThemed.ctaDisabled]}
+              onPress={onSaveDrafts}
+              disabled={!canSaveDrafts}>
+              <View style={stylesThemed.ctaContent}>
+                {isSaving ? (
+                  <ActivityIndicator color="#07111E" />
+                ) : (
+                  <>
+                    <Text style={stylesThemed.ctaText}>
+                      Add {drafts.length} {drafts.length === 1 ? 'task' : 'tasks'} to DROME
+                    </Text>
+                    <Feather name="check-circle" size={16} color="#07111E" />
+                  </>
+                )}
+              </View>
+            </Pressable>
+          </>
+        ) : null}
       </ScrollView>
     </KeyboardAvoidingView>
   );

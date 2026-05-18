@@ -1,5 +1,5 @@
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useFocusEffect } from '@react-navigation/native';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -22,6 +22,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useTheme } from '@/hooks/use-theme';
 import { useAuth } from '@/utils/AuthContext';
+import { getBreakdownSteps } from '@/utils/breakdown';
 import {
   completeTask,
   getActiveQueue,
@@ -80,6 +81,11 @@ function getTaskMeta(task) {
   return task?.due_date ? 'Timed' : 'Open';
 }
 
+function getTaskTitle(task) {
+  const title = String(task?.title ?? '').trim();
+  return title || 'Untitled task';
+}
+
 function getTaskCategory(task) {
   return "TODAY'S TASK";
 }
@@ -102,6 +108,7 @@ function DifficultyDots({ level, color, muted }) {
 
 export default function HomeScreen() {
   const router = useRouter();
+  const { focusTaskId } = useLocalSearchParams();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const { isDark } = useTheme();
@@ -113,6 +120,11 @@ export default function HomeScreen() {
   const [isAnimating, setIsAnimating] = useState(false);
   const [errorMessage, setErrorMessage] = useState(null);
   const [skippedTaskId, setSkippedTaskId] = useState(null);
+  const [isQueueOpen, setIsQueueOpen] = useState(false);
+  const [breakdownTaskId, setBreakdownTaskId] = useState(null);
+  const [breakdownSteps, setBreakdownSteps] = useState([]);
+  const [isBreakdownLoading, setIsBreakdownLoading] = useState(false);
+  const [breakdownMessage, setBreakdownMessage] = useState(null);
 
   const cardTranslateX = useSharedValue(0);
   const cardOpacity = useSharedValue(1);
@@ -122,9 +134,31 @@ export default function HomeScreen() {
     ? queue.filter((task) => task.id !== skippedTaskId)
     : queue;
   const alternateTask = selectNextTask(alternateQueue, profile, sessionState);
-  const currentTask = alternateTask ?? preferredTask;
+  const focusedTask =
+    typeof focusTaskId === 'string'
+      ? queue.find((task) => task.id === focusTaskId)
+      : null;
+  const currentTask = focusedTask ?? alternateTask ?? preferredTask;
   const waitingCount = Math.max(0, queue.length - (currentTask ? 1 : 0));
-  const nextTask = currentTask ? queue.find((task) => task.id !== currentTask.id) : null;
+  const activeTasks = queue;
+  const previewTasks = currentTask
+    ? activeTasks.filter((task) => task.id !== currentTask.id).slice(0, 3)
+    : activeTasks.slice(0, 3);
+  const remainingCount = Math.max(
+    activeTasks.length - (currentTask ? 1 : 0) - previewTasks.length,
+    0,
+  );
+  const isBreakdownOpen = Boolean(currentTask && breakdownTaskId === currentTask.id);
+  const completedBreakdownSteps = breakdownSteps.filter((step) => step.completed).length;
+  const allBreakdownStepsComplete =
+    isBreakdownOpen && breakdownSteps.length > 0 && completedBreakdownSteps === breakdownSteps.length;
+
+  useEffect(() => {
+    console.log('[home] activeTasks:', activeTasks);
+    console.log('[home] currentTask:', currentTask);
+    console.log('[home] previewTasks:', previewTasks);
+    console.log('[home] remainingCount:', remainingCount);
+  }, [activeTasks, currentTask, previewTasks, remainingCount]);
 
   const loadQueue = useCallback(async () => {
     if (!user?.id) {
@@ -178,6 +212,52 @@ export default function HomeScreen() {
     setIsAnimating(false);
   }, [cardOpacity, cardTranslateX]);
 
+  const openBreakdown = useCallback(
+    async (message = null) => {
+      if (!currentTask) {
+        return;
+      }
+
+      setBreakdownTaskId(currentTask.id);
+      setBreakdownMessage(message);
+      setIsBreakdownLoading(true);
+
+      try {
+        const steps = await getBreakdownSteps(currentTask, profile);
+        setBreakdownSteps(
+          steps.slice(0, 5).map((step, index) => ({
+            id: `${currentTask.id}-${index}`,
+            text: String(step),
+            completed: false,
+          })),
+        );
+      } catch (error) {
+        if (__DEV__) {
+          console.warn('[home] breakdown failed:', error?.message ?? error);
+        }
+        setErrorMessage('Could not break that down yet. Try again.');
+      } finally {
+        setIsBreakdownLoading(false);
+      }
+    },
+    [currentTask, profile],
+  );
+
+  const closeBreakdown = useCallback(() => {
+    setBreakdownTaskId(null);
+    setBreakdownSteps([]);
+    setBreakdownMessage(null);
+    setIsBreakdownLoading(false);
+  }, []);
+
+  const toggleBreakdownStep = useCallback((stepId) => {
+    setBreakdownSteps((steps) =>
+      steps.map((step) =>
+        step.id === stepId ? { ...step, completed: !step.completed } : step,
+      ),
+    );
+  }, []);
+
   const finishTaskAction = useCallback(
     async (action) => {
       if (!currentTask || !user?.id) {
@@ -202,6 +282,7 @@ export default function HomeScreen() {
           setSkippedTaskId(currentTask.id);
         } else {
           setSkippedTaskId(null);
+          closeBreakdown();
         }
 
         await loadQueue();
@@ -214,7 +295,7 @@ export default function HomeScreen() {
 
       resetCardPosition();
     },
-    [currentTask, loadQueue, resetCardPosition, user?.id],
+    [closeBreakdown, currentTask, loadQueue, resetCardPosition, user?.id],
   );
 
   const animateCardOut = useCallback(
@@ -236,6 +317,16 @@ export default function HomeScreen() {
     cardTranslateX.value = 0;
     cardOpacity.value = 1;
   }, [currentTask?.id, cardOpacity, cardTranslateX]);
+
+  useEffect(() => {
+    if (!currentTask || isBreakdownOpen || isBreakdownLoading) {
+      return;
+    }
+
+    if ((currentTask.skip_count ?? 0) >= 2 || (sessionState?.consecutiveSkips ?? 0) >= 2) {
+      void openBreakdown("Let's break this down.");
+    }
+  }, [currentTask, isBreakdownLoading, isBreakdownOpen, openBreakdown, sessionState?.consecutiveSkips]);
 
   async function onDevSignOut() {
     const result = await signOut();
@@ -486,6 +577,108 @@ export default function HomeScreen() {
         chipUrgentText: {
           color: UI.blue2,
         },
+        breakdownPanel: {
+          marginTop: 16,
+          paddingTop: 14,
+          borderTopWidth: 1,
+          borderTopColor: 'rgba(255, 255, 255, 0.07)',
+        },
+        breakdownAutoMessage: {
+          fontFamily: TYPE.sans,
+          fontSize: 12,
+          lineHeight: 16,
+          color: UI.blue2,
+          marginBottom: 10,
+        },
+        breakdownTopRow: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          marginBottom: 9,
+        },
+        breakdownLabel: {
+          fontFamily: TYPE.sans,
+          fontSize: 11,
+          lineHeight: 14,
+          fontWeight: '600',
+          color: UI.text,
+        },
+        breakdownProgressText: {
+          fontFamily: TYPE.sans,
+          fontSize: 10,
+          lineHeight: 13,
+          color: UI.faint,
+        },
+        breakdownProgressTrack: {
+          height: 3,
+          borderRadius: 2,
+          backgroundColor: 'rgba(255, 255, 255, 0.09)',
+          overflow: 'hidden',
+          marginBottom: 11,
+        },
+        breakdownProgressFill: {
+          height: 3,
+          borderRadius: 2,
+          backgroundColor: UI.blue,
+        },
+        microStepRow: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 10,
+          minHeight: 38,
+          paddingVertical: 8,
+          paddingHorizontal: 9,
+          marginBottom: 6,
+          borderRadius: 11,
+          backgroundColor: 'rgba(255, 255, 255, 0.035)',
+          borderWidth: 1,
+          borderColor: 'rgba(255, 255, 255, 0.065)',
+        },
+        microStepRowDone: {
+          opacity: 0.55,
+        },
+        microStepCheck: {
+          width: 18,
+          height: 18,
+          borderRadius: 9,
+          alignItems: 'center',
+          justifyContent: 'center',
+          borderWidth: 1,
+          borderColor: 'rgba(134, 183, 255, 0.42)',
+          backgroundColor: 'rgba(78, 139, 255, 0.08)',
+        },
+        microStepCheckDone: {
+          backgroundColor: UI.blue,
+          borderColor: UI.blue,
+        },
+        microStepText: {
+          flex: 1,
+          fontFamily: TYPE.sans,
+          fontSize: 12,
+          lineHeight: 16,
+          color: 'rgba(244, 247, 255, 0.82)',
+        },
+        microStepTextDone: {
+          color: 'rgba(244, 247, 255, 0.52)',
+          textDecorationLine: 'line-through',
+        },
+        breakdownDonePrompt: {
+          marginTop: 6,
+          marginBottom: 2,
+          paddingVertical: 8,
+          paddingHorizontal: 10,
+          borderRadius: 10,
+          backgroundColor: 'rgba(78, 139, 255, 0.08)',
+          borderWidth: 1,
+          borderColor: 'rgba(104, 165, 255, 0.16)',
+        },
+        breakdownDonePromptText: {
+          fontFamily: TYPE.sans,
+          fontSize: 12,
+          lineHeight: 16,
+          color: UI.blue2,
+          textAlign: 'center',
+        },
         doneButton: {
           flex: 1,
           height: 44,
@@ -545,21 +738,88 @@ export default function HomeScreen() {
         separator: {
           display: 'none',
         },
-        nextCard: {
+        queueDropdownShell: {
+          borderRadius: 14,
+          marginTop: 10,
+          marginBottom: 8,
+          backgroundColor: 'rgba(255, 255, 255, 0.04)',
+          borderWidth: 1,
+          borderColor: 'rgba(255, 255, 255, 0.08)',
+          overflow: 'hidden',
+        },
+        queueDropdownButton: {
+          minHeight: 34,
+          paddingHorizontal: 10,
+          paddingVertical: 6,
           flexDirection: 'row',
           alignItems: 'center',
           justifyContent: 'space-between',
-          minHeight: 66,
-          borderRadius: 16,
-          paddingHorizontal: 14,
-          paddingVertical: 12,
-          marginTop: 4,
-          marginBottom: 14,
-          backgroundColor: 'rgba(255, 255, 255, 0.045)',
-          borderWidth: 1,
-          borderColor: UI.border,
         },
-        nextLabel: {
+        queueDropdownLeft: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 8,
+          minHeight: 28,
+          paddingRight: 8,
+        },
+        queueDropdownCount: {
+          minWidth: 21,
+          height: 21,
+          borderRadius: 10,
+          paddingHorizontal: 6,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: 'rgba(69, 132, 255, 0.14)',
+          borderWidth: 1,
+          borderColor: 'rgba(104, 165, 255, 0.18)',
+        },
+        queueDropdownCountText: {
+          fontFamily: TYPE.sans,
+          fontSize: 10,
+          lineHeight: 12,
+          fontWeight: '600',
+          color: UI.blue2,
+          textAlign: 'center',
+          includeFontPadding: false,
+        },
+        queueEditButton: {
+          width: 28,
+          height: 28,
+          borderRadius: 14,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: 'rgba(255, 255, 255, 0.035)',
+          borderWidth: 1,
+          borderColor: 'rgba(255, 255, 255, 0.06)',
+        },
+        previewCard: {
+          paddingHorizontal: 12,
+          paddingTop: 8,
+          paddingBottom: 12,
+          borderTopWidth: 1,
+          borderTopColor: 'rgba(255, 255, 255, 0.06)',
+        },
+        previewSectionTitle: {
+          fontFamily: TYPE.sans,
+          fontSize: 10,
+          lineHeight: 13,
+          fontWeight: '600',
+          color: 'rgba(244, 247, 255, 0.56)',
+          letterSpacing: 0,
+          marginBottom: 7,
+        },
+        previewHeader: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          marginBottom: 8,
+        },
+        previewHeaderLeft: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 8,
+        },
+        previewLabel: {
           fontFamily: TYPE.sans,
           fontSize: 8,
           fontWeight: '500',
@@ -568,19 +828,57 @@ export default function HomeScreen() {
           marginBottom: 5,
           textTransform: 'uppercase',
         },
-        nextTitle: {
+        previewItem: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          minHeight: 34,
+          paddingVertical: 7,
+          paddingHorizontal: 9,
+          marginBottom: 5,
+          borderRadius: 10,
+          backgroundColor: 'rgba(255, 255, 255, 0.035)',
+          borderWidth: 1,
+          borderColor: 'rgba(255, 255, 255, 0.055)',
+        },
+        previewTextWrap: {
+          flex: 1,
+          minHeight: 20,
+          justifyContent: 'center',
+        },
+        previewTitle: {
           fontFamily: TYPE.sans,
           fontSize: 13,
           lineHeight: 17,
           fontWeight: '400',
           color: UI.text,
+          opacity: 1,
+          width: '100%',
+          includeFontPadding: false,
         },
-        nextMeta: {
+        previewMeta: {
           fontFamily: TYPE.sans,
           fontSize: 9,
           fontWeight: '400',
           color: 'rgba(244, 247, 255, 0.45)',
           marginTop: 4,
+        },
+        moreText: {
+          fontFamily: TYPE.sans,
+          fontSize: 10,
+          color: UI.faint,
+          paddingTop: 6,
+        },
+        currentPreviewText: {
+          color: UI.blue2,
+        },
+        previewEmptyText: {
+          fontFamily: TYPE.sans,
+          fontSize: 12,
+          lineHeight: 17,
+          fontWeight: '400',
+          color: 'rgba(244, 247, 255, 0.5)',
+          paddingTop: 2,
         },
         queueRow: {
           flexDirection: 'row',
@@ -746,6 +1044,71 @@ export default function HomeScreen() {
                     muted="rgba(255, 255, 255, 0.14)"
                   />
                 </View>
+
+                {isBreakdownOpen ? (
+                  <Animated.View
+                    entering={FadeInUp.duration(260)}
+                    style={stylesThemed.breakdownPanel}>
+                    {breakdownMessage ? (
+                      <Text style={stylesThemed.breakdownAutoMessage}>{breakdownMessage}</Text>
+                    ) : null}
+                    <View style={stylesThemed.breakdownTopRow}>
+                      <Text style={stylesThemed.breakdownLabel}>Start here</Text>
+                      <Text style={stylesThemed.breakdownProgressText}>
+                        {completedBreakdownSteps} of {breakdownSteps.length} steps
+                      </Text>
+                    </View>
+                    <View style={stylesThemed.breakdownProgressTrack}>
+                      <View
+                        style={[
+                          stylesThemed.breakdownProgressFill,
+                          {
+                            width: breakdownSteps.length
+                              ? `${(completedBreakdownSteps / breakdownSteps.length) * 100}%`
+                              : '0%',
+                          },
+                        ]}
+                      />
+                    </View>
+                    {isBreakdownLoading ? (
+                      <ActivityIndicator color={UI.blue} />
+                    ) : (
+                      breakdownSteps.map((step) => (
+                        <Pressable
+                          key={step.id}
+                          style={[
+                            stylesThemed.microStepRow,
+                            step.completed && stylesThemed.microStepRowDone,
+                          ]}
+                          onPress={() => toggleBreakdownStep(step.id)}>
+                          <View
+                            style={[
+                              stylesThemed.microStepCheck,
+                              step.completed && stylesThemed.microStepCheckDone,
+                            ]}>
+                            {step.completed ? (
+                              <Feather name="check" size={11} color="#FFFFFF" />
+                            ) : null}
+                          </View>
+                          <Text
+                            style={[
+                              stylesThemed.microStepText,
+                              step.completed && stylesThemed.microStepTextDone,
+                            ]}>
+                            {step.text}
+                          </Text>
+                        </Pressable>
+                      ))
+                    )}
+                    {allBreakdownStepsComplete ? (
+                      <View style={stylesThemed.breakdownDonePrompt}>
+                        <Text style={stylesThemed.breakdownDonePromptText}>
+                          Mark this task done?
+                        </Text>
+                      </View>
+                    ) : null}
+                  </Animated.View>
+                ) : null}
               </>
             ) : (
               <>
@@ -784,32 +1147,33 @@ export default function HomeScreen() {
               </Pressable>
 
               <View style={stylesThemed.secondaryRow}>
-                <Pressable
-                  style={stylesThemed.secondaryButton}
-                  onPress={() => animateCardOut('left', 'skip')}
-                  disabled={isAnimating || !currentTask}>
-                  <Text style={stylesThemed.secondaryText}>Skip</Text>
-                </Pressable>
-                <Pressable
-                  style={[stylesThemed.secondaryButton, { minHeight: 36 }]}
-                  onPress={() => {
-                    if (!currentTask) {
-                      return;
-                    }
-
-                    router.push({
-                      pathname: '/(app)/breakdown',
-                      params: {
-                        id: currentTask.id,
-                        title: currentTask.title,
-                        category: currentTask.category,
-                        difficulty: String(currentTask.difficulty),
-                      },
-                    });
-                  }}
-                  disabled={isAnimating || !currentTask}>
-                  <Text style={stylesThemed.secondaryText}>Break it down</Text>
-                </Pressable>
+                {isBreakdownOpen ? (
+                  <Pressable
+                    style={stylesThemed.secondaryButton}
+                    onPress={closeBreakdown}
+                    disabled={isAnimating || !currentTask}>
+                    <Text style={stylesThemed.secondaryText}>
+                      {allBreakdownStepsComplete ? 'Keep going' : 'Make smaller'}
+                    </Text>
+                  </Pressable>
+                ) : (
+                  <>
+                    <Pressable
+                      style={stylesThemed.secondaryButton}
+                      onPress={() => animateCardOut('left', 'skip')}
+                      disabled={isAnimating || !currentTask}>
+                      <Text style={stylesThemed.secondaryText}>Skip</Text>
+                    </Pressable>
+                    <Pressable
+                      style={[stylesThemed.secondaryButton, { minHeight: 36 }]}
+                      onPress={() => {
+                        void openBreakdown();
+                      }}
+                      disabled={isAnimating || !currentTask}>
+                      <Text style={stylesThemed.secondaryText}>Break it down</Text>
+                    </Pressable>
+                  </>
+                )}
               </View>
             </View>
           </Animated.View>
@@ -817,14 +1181,58 @@ export default function HomeScreen() {
 
         {errorMessage ? <Text style={stylesThemed.statusText}>{errorMessage}</Text> : null}
 
-        {nextTask ? (
-          <View style={stylesThemed.nextCard}>
-            <View>
-              <Text style={stylesThemed.nextLabel}>Up next</Text>
-              <Text style={stylesThemed.nextTitle}>{nextTask.title}</Text>
-              <Text style={stylesThemed.nextMeta}>{getTaskMeta(nextTask)}</Text>
+        {queue.length > 0 ? (
+          <View style={stylesThemed.queueDropdownShell}>
+            <View style={stylesThemed.queueDropdownButton}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Toggle queue preview"
+                style={stylesThemed.queueDropdownLeft}
+                onPress={() => setIsQueueOpen((isOpen) => !isOpen)}>
+                <Feather name="list" size={14} color={UI.faint} />
+                <View style={stylesThemed.queueDropdownCount}>
+                  <Text style={stylesThemed.queueDropdownCountText}>{queue.length}</Text>
+                </View>
+                <Feather
+                  name={isQueueOpen ? 'chevron-up' : 'chevron-down'}
+                  size={15}
+                  color={UI.muted}
+                />
+              </Pressable>
+              <Pressable
+                hitSlop={10}
+                accessibilityLabel="Manage tasks"
+                style={stylesThemed.queueEditButton}
+                onPress={() => router.push('/tasks')}>
+                <Feather name="edit-2" size={13} color={UI.muted} />
+              </Pressable>
             </View>
-            <Feather name="arrow-right" size={16} color={UI.muted} />
+
+            {isQueueOpen ? (
+              <View style={stylesThemed.previewCard}>
+                <Text style={stylesThemed.previewSectionTitle}>Next Tasks</Text>
+
+                {previewTasks.length > 0 ? (
+                  previewTasks.map((task) => {
+                    return (
+                      <View key={task.id} style={stylesThemed.previewItem}>
+                        <View style={stylesThemed.previewTextWrap}>
+                          <Text numberOfLines={2} style={stylesThemed.previewTitle}>
+                            {getTaskTitle(task)}
+                          </Text>
+                        </View>
+                      </View>
+                    );
+                  })
+                ) : (
+                  <Text style={stylesThemed.previewEmptyText}>No other tasks waiting.</Text>
+                )}
+
+                {remainingCount > 0 ? (
+                  <Text style={stylesThemed.moreText}>+{remainingCount} waiting</Text>
+                ) : null}
+              </View>
+            ) : null}
           </View>
         ) : null}
 

@@ -1,6 +1,7 @@
 import * as Linking from 'expo-linking';
 import * as WebBrowser from 'expo-web-browser';
 
+import { ensureUserActivityRow } from './reentry';
 import { supabase } from './supabase';
 
 WebBrowser.maybeCompleteAuthSession();
@@ -147,6 +148,8 @@ async function signInWithOAuthProvider(provider) {
       return failure(`oauth:${provider}`, null, USER_MESSAGES.oauthFailed);
     }
 
+    await ensureUserActivityRow(session.user);
+
     return success({ session, user: session.user });
   } catch (error) {
     return failure(`oauth:${provider}`, error, USER_MESSAGES.oauthFailed);
@@ -208,6 +211,10 @@ export async function signUp(email, password) {
       return failure('signUp', error);
     }
 
+    if (data.session?.user) {
+      await ensureUserActivityRow(data.session.user);
+    }
+
     return success({ session: data.session, user: data.user });
   } catch (error) {
     return failure('signUp', error);
@@ -220,6 +227,10 @@ export async function signIn(email, password) {
 
     if (error) {
       return failure('signIn', error);
+    }
+
+    if (data.user) {
+      await ensureUserActivityRow(data.user);
     }
 
     return success({ session: data.session, user: data.user });

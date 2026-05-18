@@ -61,6 +61,14 @@ CREATE TABLE public.rhythms (
   user_id UUID NOT NULL REFERENCES public.users (id) ON DELETE CASCADE,
   title TEXT NOT NULL,
   frequency TEXT,
+  scheduling_style TEXT NOT NULL DEFAULT 'fixed',
+  target_frequency_count INTEGER,
+  preferred_days JSONB,
+  preferred_dates JSONB,
+  fixed_days JSONB,
+  fixed_dates JSONB,
+  period_completion_count INTEGER NOT NULL DEFAULT 0,
+  period_started_at TIMESTAMPTZ,
   custom_every INTEGER,
   custom_unit TEXT,
   scheduled_day INTEGER,
@@ -195,8 +203,8 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
-  INSERT INTO public.users (id, email, created_at)
-  VALUES (NEW.id, NEW.email, NOW())
+  INSERT INTO public.users (id, email, created_at, last_active_at)
+  VALUES (NEW.id, NEW.email, NOW(), NOW())
   ON CONFLICT (id) DO NOTHING;
 
   INSERT INTO public.behavioral_profiles (user_id)
@@ -231,6 +239,11 @@ CREATE POLICY "users_select_own"
   ON public.users FOR SELECT
   TO authenticated
   USING (auth.uid() = id);
+
+CREATE POLICY "users_insert_own"
+  ON public.users FOR INSERT
+  TO authenticated
+  WITH CHECK (auth.uid() = id);
 
 CREATE POLICY "users_update_own"
   ON public.users FOR UPDATE

@@ -11,6 +11,7 @@ import {
   signOut as signOutFn,
   signUp,
 } from './auth';
+import { ensureUserActivityRow, shouldShowReentry } from './reentry';
 import { supabase } from './supabase';
 
 const AuthContext = createContext(null);
@@ -25,14 +26,48 @@ function useProtectedRoute(user, isLoading) {
     }
 
     const inOnboarding = segments[0] === '(onboarding)';
+    const inReentry = segments[0] === 'reentry';
 
     if (!user && !inOnboarding) {
       router.replace('/(onboarding)');
       return;
     }
 
-    if (user && inOnboarding) {
-      router.replace('/(app)');
+    if (user) {
+      let cancelled = false;
+
+      async function routeAuthenticatedUser() {
+        try {
+          const showReentry = await shouldShowReentry(user.id);
+
+          if (cancelled) {
+            return;
+          }
+
+          if (showReentry && !inReentry) {
+            router.replace('/reentry');
+            return;
+          }
+
+          if (!showReentry && inOnboarding) {
+            router.replace('/(app)');
+          }
+        } catch (error) {
+          if (__DEV__) {
+            console.warn('[reentry] route check skipped:', error?.message ?? error);
+          }
+
+          if (!cancelled && inOnboarding) {
+            router.replace('/(app)');
+          }
+        }
+      }
+
+      void routeAuthenticatedUser();
+
+      return () => {
+        cancelled = true;
+      };
     }
   }, [user, segments, isLoading, router]);
 }
@@ -47,6 +82,14 @@ export function AuthProvider({ children }) {
     if (!userId) {
       setProfile(null);
       return;
+    }
+
+    try {
+      await ensureUserActivityRow(userId);
+    } catch (error) {
+      if (__DEV__) {
+        console.warn('[reentry] ensure user activity row skipped:', error?.message ?? error);
+      }
     }
 
     const { data, error } = await supabase.from('users').select('*').eq('id', userId).maybeSingle();

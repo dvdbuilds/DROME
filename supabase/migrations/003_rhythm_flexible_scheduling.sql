@@ -1,0 +1,10 @@
+ALTER TABLE public.rhythms
+  ADD COLUMN IF NOT EXISTS scheduling_style TEXT NOT NULL DEFAULT 'fixed',
+  ADD COLUMN IF NOT EXISTS target_frequency_count INTEGER,
+  ADD COLUMN IF NOT EXISTS preferred_days JSONB,
+  ADD COLUMN IF NOT EXISTS preferred_dates JSONB,
+  ADD COLUMN IF NOT EXISTS fixed_days JSONB,
+  ADD COLUMN IF NOT EXISTS fixed_dates JSONB,
+  ADD COLUMN IF NOT EXISTS period_completion_count INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS period_started_at TIMESTAMPTZ;
+

@@ -58,7 +58,8 @@ export async function syncEventQueue() {
     return { ok: true, synced: 0 };
   }
 
-  const { error } = await supabase.from('behavioral_events').insert(unsynced);
+  const rows = unsynced.map((event) => ({ ...event, synced: true }));
+  const { error } = await supabase.from('behavioral_events').insert(rows);
 
   if (error) {
     if (__DEV__) {

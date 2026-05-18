@@ -1,10 +1,11 @@
-import { makeRedirectUri } from 'expo-auth-session';
 import * as Linking from 'expo-linking';
 import * as WebBrowser from 'expo-web-browser';
 
 import { supabase } from './supabase';
 
 WebBrowser.maybeCompleteAuthSession();
+
+const OAUTH_REDIRECT_TO = 'drome://auth/callback';
 
 const USER_MESSAGES = {
   default: 'Something went wrong. Please try again.',
@@ -58,11 +59,37 @@ function failure(scope, error, message) {
   return { ok: false, message: message ?? mapAuthError(error) };
 }
 
+function getOAuthParams(url) {
+  const parsed = Linking.parse(url);
+  const params = { ...(parsed.queryParams ?? {}) };
+
+  const hash = url.includes('#') ? url.split('#')[1] : '';
+  if (hash) {
+    const hashParams = new URLSearchParams(hash);
+    hashParams.forEach((value, key) => {
+      params[key] = value;
+    });
+  }
+
+  return params;
+}
+
 async function createSessionFromUrl(url) {
-  const { queryParams } = Linking.parse(url);
+  const queryParams = getOAuthParams(url);
 
   if (queryParams?.error) {
     throw new Error(String(queryParams.error));
+  }
+
+  const code = queryParams?.code;
+  if (typeof code === 'string' && code.length > 0) {
+    const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+
+    if (error) {
+      throw error;
+    }
+
+    return data.session;
   }
 
   const access_token = queryParams?.access_token;
@@ -86,7 +113,7 @@ async function createSessionFromUrl(url) {
 
 async function signInWithOAuthProvider(provider) {
   try {
-    const redirectTo = makeRedirectUri({ scheme: 'drome' });
+    const redirectTo = OAUTH_REDIRECT_TO;
 
     const { data, error } = await supabase.auth.signInWithOAuth({
       provider,

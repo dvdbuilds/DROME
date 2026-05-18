@@ -81,7 +81,7 @@ export async function getSessionState(userId) {
       .from('tasks')
       .select('id', { count: 'exact', head: true })
       .eq('user_id', userId)
-      .eq('status', 'done')
+      .eq('status', 'completed')
       .gte('completed_at', today.toISOString()),
   ]);
 
@@ -165,7 +165,7 @@ export async function completeTask(taskId, userId) {
 
   const { error } = await supabase
     .from('tasks')
-    .update({ status: 'done', completed_at: new Date().toISOString() })
+    .update({ status: 'completed', completed_at: new Date().toISOString() })
     .eq('id', taskId)
     .eq('user_id', userId);
 

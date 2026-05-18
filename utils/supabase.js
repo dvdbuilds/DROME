@@ -12,6 +12,11 @@ if (!supabaseUrl || !supabaseAnonKey) {
 
 /**
  * Shared Supabase client with AsyncStorage-backed auth session persistence.
+ *
+ * Production note: Expo/dev builds do not use certificate pinning by default.
+ * For production native builds, DROME can consider a native pinning layer such
+ * as react-native-ssl-pinning after reviewing operational tradeoffs. Do not add
+ * pinning to Expo Go or client JS directly, and never embed private keys.
  */
 export const supabase = createClient(supabaseUrl ?? '', supabaseAnonKey ?? '', {
   auth: {

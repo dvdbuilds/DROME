@@ -1,5 +1,6 @@
 import * as Linking from 'expo-linking';
 import * as WebBrowser from 'expo-web-browser';
+import { Platform } from 'react-native';
 
 import { ensureUserActivityRow } from './reentry';
 import { supabase } from './supabase';
@@ -58,6 +59,71 @@ function success(data = null) {
 function failure(scope, error, message) {
   logAuthError(scope, error);
   return { ok: false, message: message ?? mapAuthError(error) };
+}
+
+function safeMetadata(input) {
+  return JSON.parse(
+    JSON.stringify(input ?? {}, (_key, value) => {
+      if (typeof value === 'string') {
+        return value.slice(0, 160);
+      }
+      return value;
+    }),
+  );
+}
+
+export async function detectSuspiciousLogin(userId, loginData = {}) {
+  if (!userId) {
+    return;
+  }
+
+  try {
+    const deviceId = loginData.deviceId ?? `${Platform.OS}:${Platform.Version ?? 'unknown'}`;
+    const metadata = safeMetadata({
+      method: loginData.method ?? 'unknown',
+      provider: loginData.provider ?? null,
+      device_id: deviceId,
+      platform: Platform.OS,
+      app_context: 'mobile',
+      failed_login_count:
+        typeof loginData.failedLoginCount === 'number' ? loginData.failedLoginCount : undefined,
+    });
+
+    const { data: matchingDevice, error: selectError } = await supabase
+      .from('security_log')
+      .select('id')
+      .eq('user_id', userId)
+      .in('event_type', ['login_observed', 'new_device_login'])
+      .contains('metadata', { device_id: deviceId })
+      .limit(1);
+
+    if (selectError && !['PGRST205', '42P01'].includes(selectError.code)) {
+      throw selectError;
+    }
+
+    const isNewDevice = !matchingDevice?.length;
+    const failedLoginCount = metadata.failed_login_count ?? 0;
+    const eventType =
+      failedLoginCount >= 5
+        ? 'unusual_login_metadata'
+        : isNewDevice
+          ? 'new_device_login'
+          : 'login_observed';
+
+    const { error: insertError } = await supabase.from('security_log').insert({
+      user_id: userId,
+      event_type: eventType,
+      metadata,
+    });
+
+    if (insertError && !['PGRST205', '42P01'].includes(insertError.code)) {
+      throw insertError;
+    }
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[auth:security_log]', error?.message ?? error);
+    }
+  }
 }
 
 function getOAuthParams(url) {
@@ -149,6 +215,7 @@ async function signInWithOAuthProvider(provider) {
     }
 
     await ensureUserActivityRow(session.user);
+    void detectSuspiciousLogin(session.user.id, { method: 'oauth', provider });
 
     return success({ session, user: session.user });
   } catch (error) {
@@ -213,6 +280,7 @@ export async function signUp(email, password) {
 
     if (data.session?.user) {
       await ensureUserActivityRow(data.session.user);
+      void detectSuspiciousLogin(data.session.user.id, { method: 'signup' });
     }
 
     return success({ session: data.session, user: data.user });
@@ -231,6 +299,7 @@ export async function signIn(email, password) {
 
     if (data.user) {
       await ensureUserActivityRow(data.user);
+      void detectSuspiciousLogin(data.user.id, { method: 'password' });
     }
 
     return success({ session: data.session, user: data.user });

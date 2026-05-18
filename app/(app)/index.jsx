@@ -1,4 +1,5 @@
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
+import NetInfo from '@react-native-community/netinfo';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useFocusEffect } from '@react-navigation/native';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -21,6 +22,7 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useTheme } from '@/hooks/use-theme';
+import { getSmartNextTask } from '@/ai/selection';
 import { useAuth } from '@/utils/AuthContext';
 import { getBreakdownSteps } from '@/utils/breakdown';
 import {
@@ -125,6 +127,7 @@ export default function HomeScreen() {
   const [breakdownSteps, setBreakdownSteps] = useState([]);
   const [isBreakdownLoading, setIsBreakdownLoading] = useState(false);
   const [breakdownMessage, setBreakdownMessage] = useState(null);
+  const [smartSelection, setSmartSelection] = useState(null);
 
   const cardTranslateX = useSharedValue(0);
   const cardOpacity = useSharedValue(1);
@@ -134,11 +137,14 @@ export default function HomeScreen() {
     ? queue.filter((task) => task.id !== skippedTaskId)
     : queue;
   const alternateTask = selectNextTask(alternateQueue, profile, sessionState);
+  const smartSelectedTask = smartSelection?.taskId
+    ? queue.find((task) => task.id === smartSelection.taskId)
+    : null;
   const focusedTask =
     typeof focusTaskId === 'string'
       ? queue.find((task) => task.id === focusTaskId)
       : null;
-  const currentTask = focusedTask ?? alternateTask ?? preferredTask;
+  const currentTask = focusedTask ?? smartSelectedTask ?? alternateTask ?? preferredTask;
   const waitingCount = Math.max(0, queue.length - (currentTask ? 1 : 0));
   const activeTasks = queue;
   const previewTasks = currentTask
@@ -179,12 +185,14 @@ export default function HomeScreen() {
       setQueue(tasks);
       setSessionState(nextSessionState);
       setSkippedTaskId((id) => (tasks.some((task) => task.id !== id) ? id : null));
+      return { tasks, session: nextSessionState };
     } catch (error) {
       console.log('[home] fetch error:', error?.message ?? error);
       if (__DEV__) {
         console.warn('[home] queue load failed:', error?.message ?? error);
       }
       setErrorMessage('Could not load your queue. Try again in a moment.');
+      return { tasks: [], session: null };
     } finally {
       setIsLoading(false);
     }
@@ -213,20 +221,22 @@ export default function HomeScreen() {
   }, [cardOpacity, cardTranslateX]);
 
   const openBreakdown = useCallback(
-    async (message = null) => {
-      if (!currentTask) {
+    async (message = null, taskOverride = null) => {
+      const targetTask = taskOverride ?? currentTask;
+
+      if (!targetTask) {
         return;
       }
 
-      setBreakdownTaskId(currentTask.id);
+      setBreakdownTaskId(targetTask.id);
       setBreakdownMessage(message);
       setIsBreakdownLoading(true);
 
       try {
-        const steps = await getBreakdownSteps(currentTask, profile);
+        const steps = await getBreakdownSteps(targetTask, profile);
         setBreakdownSteps(
           steps.slice(0, 5).map((step, index) => ({
-            id: `${currentTask.id}-${index}`,
+            id: `${targetTask.id}-${index}`,
             text: String(step),
             completed: false,
           })),
@@ -282,10 +292,40 @@ export default function HomeScreen() {
           setSkippedTaskId(currentTask.id);
         } else {
           setSkippedTaskId(null);
+          setSmartSelection(null);
           closeBreakdown();
         }
 
-        await loadQueue();
+        const nextQueueState = await loadQueue();
+
+        if (action === 'skip') {
+          const nextTasks = (nextQueueState.tasks ?? []).filter((task) => task.id !== currentTask.id);
+          const nextSession = nextQueueState.session ?? sessionState;
+          const isPremium =
+            profile?.subscription === 'premium' ||
+            profile?.plan === 'premium' ||
+            profile?.is_premium === true;
+          const network = await NetInfo.fetch();
+          const selection = await getSmartNextTask(nextTasks, profile, {
+            ...nextSession,
+            isPremium,
+            isOnline: Boolean(network.isConnected),
+          });
+
+          if (selection?.task) {
+            setSmartSelection({
+              taskId: selection.task.id,
+              reason: selection.reason,
+              suggestBreakdown: selection.suggestBreakdown,
+            });
+
+            if (selection.suggestBreakdown) {
+              void openBreakdown(selection.reason, selection.task);
+            }
+          } else {
+            setSmartSelection(null);
+          }
+        }
       } catch (error) {
         if (__DEV__) {
           console.warn(`[home] ${action} failed:`, error?.message ?? error);
@@ -295,7 +335,7 @@ export default function HomeScreen() {
 
       resetCardPosition();
     },
-    [closeBreakdown, currentTask, loadQueue, resetCardPosition, user?.id],
+    [closeBreakdown, currentTask, loadQueue, openBreakdown, profile, resetCardPosition, sessionState, user?.id],
   );
 
   const animateCardOut = useCallback(
@@ -576,6 +616,13 @@ export default function HomeScreen() {
         },
         chipUrgentText: {
           color: UI.blue2,
+        },
+        smartReasonText: {
+          marginTop: 10,
+          fontFamily: TYPE.sans,
+          fontSize: 11,
+          lineHeight: 15,
+          color: 'rgba(134, 183, 255, 0.68)',
         },
         breakdownPanel: {
           marginTop: 16,
@@ -1044,6 +1091,9 @@ export default function HomeScreen() {
                     muted="rgba(255, 255, 255, 0.14)"
                   />
                 </View>
+                {smartSelection?.taskId === currentTask.id && smartSelection?.reason ? (
+                  <Text style={stylesThemed.smartReasonText}>{smartSelection.reason}</Text>
+                ) : null}
 
                 {isBreakdownOpen ? (
                   <Animated.View

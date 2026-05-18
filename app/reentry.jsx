@@ -163,7 +163,10 @@ export default function ReentryScreen() {
       const [lastActiveAt, nextMessage] = await Promise.all([
         getLastActiveAt(user.id),
         getReentryMessage({
-          isPremium: profile?.plan === 'premium' || profile?.is_premium === true,
+          isPremium:
+            profile?.subscription === 'premium' ||
+            profile?.plan === 'premium' ||
+            profile?.is_premium === true,
         }),
       ]);
 
@@ -180,7 +183,7 @@ export default function ReentryScreen() {
     return () => {
       cancelled = true;
     };
-  }, [isLoading, profile?.is_premium, profile?.plan, router, user?.id]);
+  }, [isLoading, profile?.is_premium, profile?.plan, profile?.subscription, router, user?.id]);
 
   async function onPickSmall() {
     if (!user?.id || isChoosing) {

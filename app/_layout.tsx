@@ -1,5 +1,5 @@
 import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
-import { Stack } from 'expo-router';
+import { Stack, useRouter } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef } from 'react';
@@ -11,6 +11,9 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 import { registerBackgroundSync } from '@/services/background/tasks';
 import { initSentry } from '@/services/monitoring/sentry';
 import { AuthProvider, useAuth } from '@/utils/AuthContext';
+import { initNotificationListeners } from '@/utils/notifications';
+import { initRevenueCat } from '@/utils/subscription';
+import { initSyncListeners } from '@/utils/sync';
 import '@/utils/i18n';
 
 void SplashScreen.preventAutoHideAsync().catch((error) => {
@@ -46,12 +49,27 @@ const DarkAppTheme = {
 
 function RootNavigator() {
   const colorScheme = useColorScheme();
-  const { isLoading } = useAuth();
+  const router = useRouter();
+  const { isLoading, user } = useAuth();
   const hasHiddenSplash = useRef(false);
 
   useEffect(() => {
     void registerBackgroundSync();
-  }, []);
+    initSyncListeners();
+    const cleanupNotifications = initNotificationListeners(router);
+
+    return () => {
+      cleanupNotifications?.();
+    };
+  }, [router]);
+
+  useEffect(() => {
+    if (isLoading || !user?.id) {
+      return;
+    }
+
+    void initRevenueCat(user.id);
+  }, [isLoading, user?.id]);
 
   useEffect(() => {
     if (isLoading || hasHiddenSplash.current) {

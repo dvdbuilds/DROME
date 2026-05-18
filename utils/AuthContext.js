@@ -1,5 +1,4 @@
 import { useRouter, useSegments } from 'expo-router';
-import * as SplashScreen from 'expo-splash-screen';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
 import {
@@ -108,7 +107,6 @@ export function AuthProvider({ children }) {
       }
 
       setIsLoading(false);
-      void SplashScreen.hideAsync();
     });
 
     return () => {
@@ -116,12 +114,6 @@ export function AuthProvider({ children }) {
       unsubscribe();
     };
   }, [loadProfile]);
-
-  useEffect(() => {
-    if (!isLoading) {
-      void SplashScreen.hideAsync();
-    }
-  }, [isLoading]);
 
   useProtectedRoute(user, isLoading);
 

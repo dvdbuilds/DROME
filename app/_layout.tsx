@@ -2,7 +2,7 @@ import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native
 import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import 'react-native-reanimated';
 
 import { AppProviders } from '@/components/providers/AppProviders';
@@ -10,10 +10,14 @@ import { palette } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { registerBackgroundSync } from '@/services/background/tasks';
 import { initSentry } from '@/services/monitoring/sentry';
-import { AuthProvider } from '@/utils/AuthContext';
+import { AuthProvider, useAuth } from '@/utils/AuthContext';
 import '@/utils/i18n';
 
-SplashScreen.preventAutoHideAsync();
+void SplashScreen.preventAutoHideAsync().catch((error) => {
+  if (__DEV__) {
+    console.warn('[splash] preventAutoHideAsync skipped:', error?.message ?? error);
+  }
+});
 initSentry();
 
 const LightTheme = {
@@ -40,20 +44,41 @@ const DarkAppTheme = {
   },
 };
 
-export default function RootLayout() {
+function RootNavigator() {
   const colorScheme = useColorScheme();
+  const { isLoading } = useAuth();
+  const hasHiddenSplash = useRef(false);
 
   useEffect(() => {
     void registerBackgroundSync();
   }, []);
 
+  useEffect(() => {
+    if (isLoading || hasHiddenSplash.current) {
+      return;
+    }
+
+    hasHiddenSplash.current = true;
+    void SplashScreen.hideAsync().catch((error) => {
+      if (__DEV__) {
+        console.warn('[splash] hideAsync skipped:', error?.message ?? error);
+      }
+    });
+  }, [isLoading]);
+
+  return (
+    <ThemeProvider value={colorScheme === 'dark' ? DarkAppTheme : LightTheme}>
+      <Stack screenOptions={{ headerShown: false, animation: 'fade' }} />
+      <StatusBar style="auto" />
+    </ThemeProvider>
+  );
+}
+
+export default function RootLayout() {
   return (
     <AppProviders>
       <AuthProvider>
-        <ThemeProvider value={colorScheme === 'dark' ? DarkAppTheme : LightTheme}>
-          <Stack screenOptions={{ headerShown: false, animation: 'fade' }} />
-          <StatusBar style="auto" />
-        </ThemeProvider>
+        <RootNavigator />
       </AuthProvider>
     </AppProviders>
   );

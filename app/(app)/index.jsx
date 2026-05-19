@@ -24,6 +24,20 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '@/hooks/use-theme';
 import { getSmartNextTask } from '@/ai/selection';
 import { useAuth } from '@/utils/AuthContext';
+import {
+  trackBreakdownAbandoned,
+  trackBreakdownCompleted,
+  trackBreakdownTriggered,
+  trackEvent,
+  trackHomeOpened,
+  trackQueueOpened,
+  trackRhythmCompleted,
+  trackRhythmSkipped,
+  trackSessionStarted,
+  trackSmartSelectionShown,
+  trackTaskCompleted,
+  trackTaskSkipped,
+} from '@/utils/analytics';
 import { getBreakdownSteps } from '@/utils/breakdown';
 import {
   completeTask,
@@ -138,6 +152,8 @@ export default function HomeScreen() {
   const [breakdownMessage, setBreakdownMessage] = useState(null);
   const [smartSelection, setSmartSelection] = useState(null);
   const deferTimers = useRef(new Map());
+  const sessionTrackedRef = useRef(false);
+  const completedBreakdownTrackedRef = useRef(false);
 
   const cardTranslateX = useSharedValue(0);
   const cardOpacity = useSharedValue(1);
@@ -212,6 +228,17 @@ export default function HomeScreen() {
       }
       setQueue(tasks);
       setSessionState(nextSessionState);
+      trackHomeOpened(user.id, {
+        has_active_item: tasks.length > 0,
+        active_item_type: tasks[0]?.type ?? null,
+        queue_count: tasks.length,
+      });
+      if (!sessionTrackedRef.current) {
+        trackSessionStarted(user.id, focusTaskId ? 'notification' : 'fresh', {
+          tasks_in_queue: tasks.length,
+        });
+        sessionTrackedRef.current = true;
+      }
       setSkippedTaskId((id) => (tasks.some((task) => task.id !== id) ? id : null));
       return { tasks, session: nextSessionState };
     } catch (error) {
@@ -224,11 +251,18 @@ export default function HomeScreen() {
     } finally {
       setIsLoading(false);
     }
-  }, [user?.id]);
+  }, [focusTaskId, user?.id]);
 
   useEffect(() => {
     void loadQueue();
   }, [loadQueue]);
+
+  useEffect(() => {
+    if (__DEV__) {
+      // TODO: Remove this temporary PostHog capture check before production.
+      trackEvent('analytics_test_event', { source: 'home_mount_dev_check' });
+    }
+  }, []);
 
   useEffect(
     () => () => {
@@ -269,6 +303,13 @@ export default function HomeScreen() {
       setBreakdownTaskId(targetTask.id);
       setBreakdownMessage(message);
       setIsBreakdownLoading(true);
+      completedBreakdownTrackedRef.current = false;
+      trackBreakdownTriggered(user?.id, targetTask, {
+        trigger_reason: message ? 'auto_skip_resistance' : 'manual',
+        momentum_at_trigger: sessionState?.momentum,
+        was_auto_triggered: Boolean(message),
+        source: 'unknown',
+      });
 
       try {
         const steps = await getBreakdownSteps(targetTask, profile);
@@ -288,15 +329,21 @@ export default function HomeScreen() {
         setIsBreakdownLoading(false);
       }
     },
-    [currentTask, profile],
+    [currentTask, profile, sessionState?.momentum, user?.id],
   );
 
-  const closeBreakdown = useCallback(() => {
+  const closeBreakdown = useCallback((options = {}) => {
+    if (options.trackAbandon !== false && user?.id && breakdownTaskId && breakdownSteps.length > 0) {
+      const completed = breakdownSteps.filter((step) => step.completed).length;
+      if (completed > 0 && completed < breakdownSteps.length) {
+        trackBreakdownAbandoned(user.id, completed, breakdownSteps.length);
+      }
+    }
     setBreakdownTaskId(null);
     setBreakdownSteps([]);
     setBreakdownMessage(null);
     setIsBreakdownLoading(false);
-  }, []);
+  }, [breakdownSteps, breakdownTaskId, user?.id]);
 
   const toggleBreakdownStep = useCallback((stepId) => {
     setBreakdownSteps((steps) =>
@@ -326,6 +373,29 @@ export default function HomeScreen() {
           }));
         }
 
+        if (action === 'complete') {
+          trackTaskCompleted(user.id, currentTask, {
+            momentum: result?.momentum,
+            was_broken_down: isBreakdownOpen,
+          });
+          if (currentTask.type === 'rhythm_instance') {
+            trackRhythmCompleted(user.id, currentTask, {
+              timing_state: result?.timingState ?? currentTask.timing_state,
+              was_due: (result?.timingState ?? currentTask.timing_state) === 'due',
+              was_overdue: (result?.timingState ?? currentTask.timing_state) === 'overdue',
+            });
+          }
+        } else {
+          trackTaskSkipped(user.id, currentTask, {
+            momentum_at_skip: result?.momentum,
+          });
+          if (currentTask.type === 'rhythm_instance') {
+            trackRhythmSkipped(user.id, currentTask, {
+              timing_state: result?.timingState ?? currentTask.timing_state,
+            });
+          }
+        }
+
         if (action === 'skip') {
           setSkippedTaskId(currentTask.id);
           if (result?.message) {
@@ -350,7 +420,7 @@ export default function HomeScreen() {
         } else {
           setSkippedTaskId(null);
           setSmartSelection(null);
-          closeBreakdown();
+          closeBreakdown({ trackAbandon: false });
         }
 
         const nextQueueState = await loadQueue();
@@ -375,6 +445,7 @@ export default function HomeScreen() {
               reason: selection.reason,
               suggestBreakdown: selection.suggestBreakdown,
             });
+            trackSmartSelectionShown(user.id, selection.task, selection.reason);
 
             if (selection.suggestBreakdown) {
               void openBreakdown(selection.reason, selection.task);
@@ -392,7 +463,17 @@ export default function HomeScreen() {
 
       resetCardPosition();
     },
-    [closeBreakdown, currentTask, loadQueue, openBreakdown, profile, resetCardPosition, sessionState, user?.id],
+    [
+      closeBreakdown,
+      currentTask,
+      isBreakdownOpen,
+      loadQueue,
+      openBreakdown,
+      profile,
+      resetCardPosition,
+      sessionState,
+      user?.id,
+    ],
   );
 
   const animateCardOut = useCallback(
@@ -424,6 +505,26 @@ export default function HomeScreen() {
       void openBreakdown("Let's break this down.");
     }
   }, [currentTask, isBreakdownLoading, isBreakdownOpen, openBreakdown, sessionState?.consecutiveSkips]);
+
+  useEffect(() => {
+    if (!user?.id || !allBreakdownStepsComplete || completedBreakdownTrackedRef.current) {
+      return;
+    }
+
+    trackBreakdownCompleted(
+      user.id,
+      completedBreakdownSteps,
+      breakdownSteps.length,
+      sessionState?.momentum,
+    );
+    completedBreakdownTrackedRef.current = true;
+  }, [
+    allBreakdownStepsComplete,
+    breakdownSteps.length,
+    completedBreakdownSteps,
+    sessionState?.momentum,
+    user?.id,
+  ]);
 
   async function onDevSignOut() {
     const result = await signOut();
@@ -1297,7 +1398,15 @@ export default function HomeScreen() {
                 accessibilityRole="button"
                 accessibilityLabel="Toggle queue preview"
                 style={stylesThemed.queueDropdownLeft}
-                onPress={() => setIsQueueOpen((isOpen) => !isOpen)}>
+                onPress={() =>
+                  setIsQueueOpen((isOpen) => {
+                    const nextOpen = !isOpen;
+                    if (nextOpen) {
+                      trackQueueOpened(user?.id, queue.length);
+                    }
+                    return nextOpen;
+                  })
+                }>
                 <Feather name="list" size={14} color={UI.faint} />
                 <View style={stylesThemed.queueDropdownCount}>
                   <Text style={stylesThemed.queueDropdownCountText}>{queue.length}</Text>

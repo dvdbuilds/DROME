@@ -15,6 +15,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/utils/AuthContext';
+import { trackTaskCreated } from '@/utils/analytics';
 import { createTasks } from '@/utils/taskManager';
 
 const UI = {
@@ -211,6 +212,7 @@ export default function TaskInputScreen() {
 
     try {
       await createTasks(user.id, rows);
+      rows.forEach((task) => trackTaskCreated(user.id, task));
       setIsSaving(false);
       router.replace('/(app)');
     } catch (error) {

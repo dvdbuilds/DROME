@@ -16,12 +16,14 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/utils/AuthContext';
+import { trackRhythmCompleted, trackRhythmCreated } from '@/utils/analytics';
 import {
   archiveRhythm,
   completeRhythm,
   createRhythm,
   getPreferredTimeLabel,
   getRhythmDueKey,
+  getRhythmTimingState,
   getRhythms,
   getUrgencyLevel,
   updateRhythm,
@@ -799,6 +801,7 @@ export default function RhythmsScreen() {
         await updateRhythm(editingRhythm.id, user.id, payload);
       } else {
         await createRhythm(user.id, payload);
+        trackRhythmCreated(user.id, payload);
       }
       resetEditSheetState();
       await loadRhythms();
@@ -817,9 +820,15 @@ export default function RhythmsScreen() {
     if (isCompletedToday(rhythm)) return;
 
     const dueKey = getRhythmDueKey(rhythm);
+    const timingState = getRhythmTimingState(rhythm);
     setCompletingRhythmIds((current) => new Set(current).add(rhythm.id));
     try {
       const updatedRhythm = await completeRhythm(rhythm.id, user.id, dueKey);
+      trackRhythmCompleted(user.id, updatedRhythm ?? rhythm, {
+        timing_state: timingState.state,
+        was_due: timingState.state === 'due',
+        was_overdue: timingState.state === 'overdue',
+      });
       if (updatedRhythm) {
         setRhythms((current) =>
           current.map((item) =>

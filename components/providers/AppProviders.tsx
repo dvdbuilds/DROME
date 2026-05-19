@@ -1,10 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { PostHogProvider } from 'posthog-react-native';
-import { Component, type ErrorInfo, type PropsWithChildren, type ReactNode } from 'react';
+import { PostHogProvider, usePostHog } from 'posthog-react-native';
+import { Component, type ErrorInfo, type PropsWithChildren, type ReactNode, useEffect } from 'react';
 import { I18nextProvider } from 'react-i18next';
 
 import i18n from '@/utils/i18n';
 import { env } from '@/utils/env';
+import { setAnalyticsClient } from '@/utils/analytics';
 
 const posthogStorage = {
   async getItem(key: string) {
@@ -53,6 +54,20 @@ class PostHogBoundary extends Component<
   }
 }
 
+function AnalyticsClientBridge() {
+  const posthog = usePostHog();
+
+  useEffect(() => {
+    setAnalyticsClient(posthog);
+
+    return () => {
+      setAnalyticsClient(null);
+    };
+  }, [posthog]);
+
+  return null;
+}
+
 export function AppProviders({ children }: PropsWithChildren) {
   const content = <I18nextProvider i18n={i18n}>{children}</I18nextProvider>;
 
@@ -69,6 +84,7 @@ export function AppProviders({ children }: PropsWithChildren) {
           persistence: 'file',
           customStorage: posthogStorage,
         }}>
+        <AnalyticsClientBridge />
         {content}
       </PostHogProvider>
     </PostHogBoundary>

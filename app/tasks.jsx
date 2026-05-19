@@ -15,6 +15,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/utils/AuthContext';
+import { trackTaskCompleted } from '@/utils/analytics';
 import {
   deleteTask as deleteTaskLocalFirst,
   getActiveQueue,
@@ -441,12 +442,13 @@ export default function TasksScreen() {
             <View style={stylesThemed.actions}>
               <Pressable
                 style={[stylesThemed.action, stylesThemed.actionPrimary]}
-                onPress={() =>
-                  updateTask(task.id, {
+                onPress={async () => {
+                  await updateTask(task.id, {
                     status: 'completed',
                     completed_at: new Date().toISOString(),
-                  })
-                }>
+                  });
+                  trackTaskCompleted(user?.id, task, {});
+                }}>
                 <Text style={stylesThemed.actionText}>Complete</Text>
               </Pressable>
               <Pressable

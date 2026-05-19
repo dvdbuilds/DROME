@@ -13,6 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { getReentryMessage } from '@/ai/reentry';
 import { useAuth } from '@/utils/AuthContext';
+import { trackReentryShown } from '@/utils/analytics';
 import {
   getHoursSinceLastActive,
   getLastActiveAt,
@@ -175,7 +176,9 @@ export default function ReentryScreen() {
       }
 
       setMessage(nextMessage);
-      setLastActiveLabel(formatDaysAway(getHoursSinceLastActive(lastActiveAt)));
+      const hoursAway = getHoursSinceLastActive(lastActiveAt);
+      setLastActiveLabel(formatDaysAway(hoursAway));
+      trackReentryShown(user.id, Math.max(1, Math.floor(hoursAway / 24)));
     }
 
     void loadReentryState();

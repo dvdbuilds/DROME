@@ -7,6 +7,7 @@ import { Platform } from 'react-native';
 
 import { addToEventQueue } from './sync';
 import { supabase } from './supabase';
+import { trackNotificationSent, trackNotificationTapped } from './analytics';
 
 const DENIAL_KEY = 'notification_permission_denied_at';
 const DENIAL_SESSION_KEY = 'notification_permission_denied_session_count';
@@ -320,6 +321,7 @@ async function evaluateAndRequestNudge() {
   }
 
   await markNudgeSent(userId);
+  trackNotificationSent(userId, fallbackTask?.id ?? null, new Date().getHours(), 'daily_check');
   return true;
 }
 
@@ -427,6 +429,7 @@ export function initNotificationListeners(router) {
 
       const userId = data.userId ?? data.user_id;
       if (userId) {
+        trackNotificationTapped(userId, taskId ?? null, data.hoursSinceSent ?? data.hours_since_sent);
         void addToEventQueue({
           event_type: 'notification_tapped',
           task_id: taskId ?? null,

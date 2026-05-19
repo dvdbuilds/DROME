@@ -13,6 +13,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/utils/AuthContext';
+import { trackPremiumScreenViewed, trackSubscribed } from '@/utils/analytics';
 import { getOfferings, restorePurchases, subscribe } from '@/utils/subscription';
 
 const UI = {
@@ -277,6 +278,7 @@ export default function PaywallScreen() {
   );
 
   useEffect(() => {
+    trackPremiumScreenViewed(user?.id, 'paywall');
     let cancelled = false;
 
     async function loadOfferings() {
@@ -299,7 +301,7 @@ export default function PaywallScreen() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [user?.id]);
 
   function leavePaywall() {
     if (router.canGoBack?.()) {
@@ -320,6 +322,8 @@ export default function PaywallScreen() {
     }
 
     if (result.ok) {
+      const selectedPackage = selectedPlan === 'annual' ? offerings.annual : offerings.monthly;
+      trackSubscribed(user?.id, selectedPlan, selectedPackage?.price ?? selectedPackage?.priceString, null);
       leavePaywall();
       return;
     }

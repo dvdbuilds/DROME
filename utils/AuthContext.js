@@ -11,6 +11,7 @@ import {
   signOut as signOutFn,
   signUp,
 } from './auth';
+import { identifyUser, resetAnalytics } from './analytics';
 import { ensureUserActivityRow, shouldShowReentry } from './reentry';
 import { supabase } from './supabase';
 
@@ -100,6 +101,12 @@ export function AuthProvider({ children }) {
   }, []);
 
   useEffect(() => {
+    if (user && profile) {
+      identifyUser(user, profile);
+    }
+  }, [user, profile]);
+
+  useEffect(() => {
     let isMounted = true;
 
     async function bootstrap() {
@@ -171,6 +178,14 @@ export function AuthProvider({ children }) {
     return result;
   }, [loadProfile]);
 
+  const signOut = useCallback(async () => {
+    const result = await signOutFn();
+    if (result.ok) {
+      resetAnalytics();
+    }
+    return result;
+  }, []);
+
   const value = useMemo(
     () => ({
       user,
@@ -182,11 +197,11 @@ export function AuthProvider({ children }) {
       signIn,
       signInWithApple,
       signInWithGoogle,
-      signOut: signOutFn,
+      signOut,
       deleteAccount: deleteAccountFn,
       refreshUser,
     }),
-    [user, session, profile, isLoading, refreshUser],
+    [user, session, profile, isLoading, refreshUser, signOut],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

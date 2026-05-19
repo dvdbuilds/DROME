@@ -1,5 +1,6 @@
 import { supabase } from '@/utils/supabase';
 import { selectNextTask } from '@/utils/taskManager';
+import { getDurationFitScore } from '@/utils/duration';
 
 const EDGE_TIMEOUT_MS = 5000;
 
@@ -61,11 +62,19 @@ function validateSelection(response, tasks) {
 
 function fallbackSelection(tasks, userProfile, session) {
   const task = selectNextTask(tasks, userProfile, session);
+  const durationFit = task
+    ? getDurationFitScore(task, {
+        userProfile,
+        session,
+        momentum: session?.momentum,
+        consecutiveSkips: session?.consecutiveSkips ?? session?.consecutive_skips,
+      })
+    : null;
   return task
     ? {
         task,
-        reason: null,
-        suggestBreakdown: false,
+        reason: durationFit?.reason ?? null,
+        suggestBreakdown: Boolean(durationFit?.suggestBreakdown),
         source: 'rules',
       }
     : null;

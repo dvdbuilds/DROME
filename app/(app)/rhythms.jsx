@@ -21,6 +21,7 @@ import {
   completeRhythm,
   createRhythm,
   getPreferredTimeLabel,
+  getRhythmDueKey,
   getRhythms,
   getUrgencyLevel,
   updateRhythm,
@@ -45,6 +46,13 @@ const FILTERS = ['all', ...FREQUENCIES];
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const TIME_OPTIONS = ['morning', 'afternoon', 'evening', 'night', 'anytime'];
+const DURATION_OPTIONS = [
+  { label: '5 min', value: '5' },
+  { label: '15 min', value: '15' },
+  { label: '30 min', value: '30' },
+  { label: '1 hour', value: '60' },
+  { label: 'Custom', value: 'custom' },
+];
 const SCHEDULING_STYLES = [
   { value: 'fixed', label: 'Fixed' },
   { value: 'flexible', label: 'Flexible' },
@@ -72,14 +80,20 @@ const DEFAULT_FORM = {
   custom_every: '2',
   custom_unit: 'days',
   preferred_time: 'morning',
+  scheduled_time: '',
   auto_surface: true,
   needs_breakdown: false,
   micro_steps: [''],
   streak_icon: 'pulse',
-  estimated_minutes: '15',
+  estimated_minutes: '',
+  duration_option: '',
 };
 
 function isCompletedToday(rhythm) {
+  if (rhythm.last_completed_due_key === getRhythmDueKey(rhythm)) {
+    return true;
+  }
+
   if (!rhythm.last_completed_at) return false;
   const done = new Date(rhythm.last_completed_at);
   const today = new Date();
@@ -123,6 +137,15 @@ function asArray(value, fallback = []) {
   return Array.isArray(value) ? value : fallback;
 }
 
+function durationOptionFor(minutes) {
+  const value = String(minutes ?? '');
+  return DURATION_OPTIONS.some((option) => option.value === value && option.value !== 'custom')
+    ? value
+    : value
+      ? 'custom'
+      : '';
+}
+
 export default function RhythmsScreen() {
   const insets = useSafeAreaInsets();
   const { user } = useAuth();
@@ -134,6 +157,7 @@ export default function RhythmsScreen() {
   const [modalOpen, setModalOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [completingRhythmIds, setCompletingRhythmIds] = useState(() => new Set());
   const [editingRhythm, setEditingRhythm] = useState(null);
   const [form, setForm] = useState(DEFAULT_FORM);
 
@@ -562,15 +586,16 @@ export default function RhythmsScreen() {
     [insets],
   );
 
-  const loadRhythms = useCallback(async () => {
+  const loadRhythms = useCallback(async ({ background = false } = {}) => {
     if (!user?.id) return;
-    setIsLoading(true);
     try {
       setRhythms(await getRhythms(user.id));
     } catch (error) {
       if (__DEV__) console.warn('[rhythms] load failed:', error?.message ?? error);
     } finally {
-      setIsLoading(false);
+      if (!background) {
+        setIsLoading(false);
+      }
     }
   }, [user?.id]);
 
@@ -619,17 +644,30 @@ export default function RhythmsScreen() {
       custom_every: String(rhythm.custom_every ?? 2),
       custom_unit: rhythm.custom_unit ?? 'days',
       preferred_time: getPreferredTimeLabel(rhythm.preferred_time).toLowerCase(),
+      scheduled_time: rhythm.scheduled_time ?? '',
       auto_surface: rhythm.auto_surface ?? true,
       needs_breakdown: rhythm.needs_breakdown ?? false,
       micro_steps: Array.isArray(rhythm.micro_steps) ? rhythm.micro_steps : [''],
       streak_icon: rhythm.streak_icon ?? 'pulse',
-      estimated_minutes: String(rhythm.estimated_minutes ?? 15),
+      estimated_minutes: rhythm.estimated_minutes ? String(rhythm.estimated_minutes) : '',
+      duration_option: durationOptionFor(rhythm.estimated_minutes),
     });
     setModalOpen(true);
   }
 
   function setFormValue(key, value) {
     setForm((current) => ({ ...current, [key]: value }));
+  }
+
+  function setDurationOption(value) {
+    setForm((current) => {
+      const nextValue = current.duration_option === value ? '' : value;
+      return {
+        ...current,
+        duration_option: nextValue,
+        estimated_minutes: nextValue && nextValue !== 'custom' ? nextValue : '',
+      };
+    });
   }
 
   function updateStep(index, value) {
@@ -745,6 +783,7 @@ export default function RhythmsScreen() {
           : null,
       custom_unit: form.frequency === 'custom' ? form.custom_unit : null,
       preferred_time: form.preferred_time,
+      scheduled_time: form.scheduled_time?.trim() || null,
       auto_surface: form.auto_surface,
       needs_breakdown: form.needs_breakdown,
       micro_steps: form.needs_breakdown
@@ -774,13 +813,35 @@ export default function RhythmsScreen() {
 
   async function onCompleteRhythm(rhythm) {
     if (!user?.id) return;
+    if (completingRhythmIds.has(rhythm.id)) return;
     if (isCompletedToday(rhythm)) return;
 
+    const dueKey = getRhythmDueKey(rhythm);
+    setCompletingRhythmIds((current) => new Set(current).add(rhythm.id));
     try {
-      await completeRhythm(rhythm.id, user.id);
-      await loadRhythms();
+      const updatedRhythm = await completeRhythm(rhythm.id, user.id, dueKey);
+      if (updatedRhythm) {
+        setRhythms((current) =>
+          current.map((item) =>
+            item.id === rhythm.id ||
+            item.local_id === rhythm.local_id ||
+            (item.remote_id && item.remote_id === rhythm.remote_id)
+              ? { ...item, ...updatedRhythm }
+              : item,
+          ),
+        );
+      }
+      setTimeout(() => {
+        void loadRhythms({ background: true });
+      }, 800);
     } catch (error) {
       if (__DEV__) console.warn('[rhythms] complete failed:', error?.message ?? error);
+    } finally {
+      setCompletingRhythmIds((current) => {
+        const next = new Set(current);
+        next.delete(rhythm.id);
+        return next;
+      });
     }
   }
 
@@ -815,12 +876,13 @@ export default function RhythmsScreen() {
 
   function renderRhythm(rhythm) {
     const doneToday = isCompletedToday(rhythm);
+    const isCompleting = completingRhythmIds.has(rhythm.id);
     const due = isDue(rhythm);
     const urgency = getUrgencyLevel(rhythm);
 
     return (
       <Pressable
-        key={rhythm.id}
+        key={rhythm.local_id ?? rhythm.id}
         style={[
           stylesThemed.rhythmCard,
           due && !doneToday && stylesThemed.rhythmCardDue,
@@ -850,8 +912,13 @@ export default function RhythmsScreen() {
         </View>
         <Pressable
           hitSlop={10}
-          style={[stylesThemed.completeCircle, doneToday && stylesThemed.completeCircleDone]}
-          onPress={() => onCompleteRhythm(rhythm)}>
+          style={[
+            stylesThemed.completeCircle,
+            doneToday && stylesThemed.completeCircleDone,
+            isCompleting && { opacity: 0.5 },
+          ]}
+          onPress={() => onCompleteRhythm(rhythm)}
+          disabled={doneToday || isCompleting}>
           {doneToday ? <Feather name="check" size={13} color="#FFFFFF" /> : null}
         </Pressable>
       </Pressable>
@@ -1203,6 +1270,16 @@ export default function RhythmsScreen() {
                   </Pressable>
                 ))}
               </View>
+              <TextInput
+                value={form.scheduled_time}
+                onChangeText={(value) =>
+                  setFormValue('scheduled_time', value.replace(/[^0-9:]/g, '').slice(0, 5))
+                }
+                keyboardType="numbers-and-punctuation"
+                style={stylesThemed.input}
+                placeholder="Exact time optional, e.g. 08:30"
+                placeholderTextColor={UI.faint}
+              />
 
               <View style={stylesThemed.toggleRow}>
                 <Text style={stylesThemed.toggleText}>DROME surfaces this automatically</Text>
@@ -1277,12 +1354,37 @@ export default function RhythmsScreen() {
               </View>
 
               <Text style={stylesThemed.fieldLabel}>Estimated duration</Text>
+              <View style={stylesThemed.chipRow}>
+                {DURATION_OPTIONS.map((option) => (
+                  <Pressable
+                    key={option.value}
+                    style={[
+                      stylesThemed.chip,
+                      form.duration_option === option.value && stylesThemed.chipActive,
+                    ]}
+                    onPress={() => setDurationOption(option.value)}>
+                    <Text
+                      style={[
+                        stylesThemed.chipText,
+                        form.duration_option === option.value && stylesThemed.chipTextActive,
+                      ]}>
+                      {option.label}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
               <TextInput
                 value={form.estimated_minutes}
-                onChangeText={(value) => setFormValue('estimated_minutes', value.replace(/[^0-9]/g, ''))}
+                onChangeText={(value) => {
+                  setForm((current) => ({
+                    ...current,
+                    estimated_minutes: value.replace(/[^0-9]/g, ''),
+                    duration_option: 'custom',
+                  }));
+                }}
                 keyboardType="number-pad"
                 style={stylesThemed.input}
-                placeholder="15"
+                placeholder="Optional minutes"
                 placeholderTextColor={UI.faint}
               />
 

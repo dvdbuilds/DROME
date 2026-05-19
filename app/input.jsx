@@ -15,7 +15,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/utils/AuthContext';
-import { supabase } from '@/utils/supabase';
+import { createTasks } from '@/utils/taskManager';
 
 const UI = {
   bg: '#030508',
@@ -51,12 +51,32 @@ const PRIORITIES = [
 ];
 
 const ESTIMATES = [
-  { label: '15m', value: '15m' },
-  { label: '30m', value: '30m' },
-  { label: '1h', value: '1h' },
-  { label: '2h', value: '2h' },
+  { label: '5 min', value: '5', minutes: 5 },
+  { label: '15 min', value: '15', minutes: 15 },
+  { label: '30 min', value: '30', minutes: 30 },
+  { label: '1 hour', value: '60', minutes: 60 },
   { label: 'Custom', value: 'custom' },
 ];
+const TIME_OPTIONS = [
+  { label: 'Anytime', value: 'anytime' },
+  { label: 'Morning', value: 'morning' },
+  { label: 'Afternoon', value: 'afternoon' },
+  { label: 'Evening', value: 'evening' },
+  { label: 'Night', value: 'night' },
+  { label: 'Exact time', value: 'exact' },
+];
+
+function estimateToMinutes(estimate, customEstimate) {
+  if (!estimate) {
+    return null;
+  }
+  if (estimate === 'custom') {
+    const custom = Number(customEstimate);
+    return Number.isFinite(custom) && custom > 0 ? Math.round(custom) : null;
+  }
+  const selected = ESTIMATES.find((item) => item.value === estimate);
+  return selected?.minutes ?? null;
+}
 
 function createDraftId() {
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -77,7 +97,10 @@ export default function TaskInputScreen() {
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState('focus');
   const [priority, setPriority] = useState('critical');
-  const [estimate, setEstimate] = useState('1h');
+  const [estimate, setEstimate] = useState(null);
+  const [customEstimate, setCustomEstimate] = useState('');
+  const [preferredTime, setPreferredTime] = useState('anytime');
+  const [dueTime, setDueTime] = useState('');
   const [schedule] = useState('Today');
   const [drafts, setDrafts] = useState([]);
   const [isSaving, setIsSaving] = useState(false);
@@ -92,7 +115,10 @@ export default function TaskInputScreen() {
     setTitle('');
     setCategory('focus');
     setPriority('critical');
-    setEstimate('1h');
+    setEstimate(null);
+    setCustomEstimate('');
+    setPreferredTime('anytime');
+    setDueTime('');
     inputRef.current?.focus();
   }
 
@@ -115,6 +141,9 @@ export default function TaskInputScreen() {
         priority,
         difficulty: priorityMeta.difficulty,
         estimate,
+        estimated_minutes: estimateToMinutes(estimate, customEstimate),
+        preferred_time: preferredTime || 'anytime',
+        due_time: preferredTime === 'exact' && dueTime.trim() ? dueTime.trim() : null,
         schedule,
       },
     ]);
@@ -166,31 +195,31 @@ export default function TaskInputScreen() {
     setMessage(null);
 
     const rows = validDrafts.map((draft) => ({
-      user_id: user.id,
       title: draft.title,
       category: draft.category,
       importance: draft.priority,
       difficulty: draft.difficulty,
-      type: `estimate_${draft.estimate}`,
+      type: draft.estimated_minutes ? `estimate_${draft.estimated_minutes}` : null,
+      estimated_minutes: draft.estimated_minutes ?? null,
+      preferred_time: draft.preferred_time ?? 'anytime',
+      due_time: draft.due_time ?? null,
       source: 'manual_input',
       status: 'active',
       due_date: draft.schedule === 'Today' ? todayDueDate() : null,
       is_actionable: true,
     }));
 
-    const { error } = await supabase.from('tasks').insert(rows);
-
-    setIsSaving(false);
-
-    if (error) {
+    try {
+      await createTasks(user.id, rows);
+      setIsSaving(false);
+      router.replace('/(app)');
+    } catch (error) {
+      setIsSaving(false);
       if (__DEV__) {
         console.warn('[input] add tasks failed:', error.message ?? error);
       }
-      setMessage('Could not add tasks. Try again.');
-      return;
+      setMessage('Could not save on this device. Try again.');
     }
-
-    router.replace('/(app)');
   }
 
   const stylesThemed = useMemo(
@@ -340,6 +369,18 @@ export default function TaskInputScreen() {
         segmentTextActive: {
           color: UI.text,
           fontWeight: '500',
+        },
+        compactInput: {
+          height: 40,
+          borderRadius: 12,
+          paddingHorizontal: 12,
+          marginTop: 10,
+          fontFamily: TYPE.sans,
+          fontSize: 13,
+          color: UI.text,
+          backgroundColor: 'rgba(255, 255, 255, 0.04)',
+          borderWidth: 1,
+          borderColor: UI.border,
         },
         scheduleRow: {
           minHeight: 48,
@@ -575,7 +616,7 @@ export default function TaskInputScreen() {
                 <Pressable
                   key={item.value}
                   style={[stylesThemed.segment, active && stylesThemed.segmentActive]}
-                  onPress={() => setEstimate(item.value)}>
+                  onPress={() => setEstimate((current) => (current === item.value ? null : item.value))}>
                   <Text style={[stylesThemed.segmentText, active && stylesThemed.segmentTextActive]}>
                     {item.label}
                   </Text>
@@ -583,6 +624,48 @@ export default function TaskInputScreen() {
               );
             })}
           </View>
+          {estimate === 'custom' ? (
+            <TextInput
+              value={customEstimate}
+              onChangeText={(value) => setCustomEstimate(value.replace(/[^0-9]/g, ''))}
+              keyboardType="number-pad"
+              style={stylesThemed.compactInput}
+              placeholder="Minutes"
+              placeholderTextColor={UI.faint}
+            />
+          ) : null}
+        </View>
+
+        <View style={stylesThemed.glassPanel}>
+          <View style={stylesThemed.panelHeader}>
+            <Text style={stylesThemed.panelLabel}>Timing</Text>
+            <Text style={stylesThemed.optional}>Optional</Text>
+          </View>
+          <View style={stylesThemed.segmentRow}>
+            {TIME_OPTIONS.map((item) => {
+              const active = preferredTime === item.value;
+              return (
+                <Pressable
+                  key={item.value}
+                  style={[stylesThemed.segment, active && stylesThemed.segmentActive]}
+                  onPress={() => setPreferredTime(item.value)}>
+                  <Text style={[stylesThemed.segmentText, active && stylesThemed.segmentTextActive]}>
+                    {item.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          {preferredTime === 'exact' ? (
+            <TextInput
+              value={dueTime}
+              onChangeText={(value) => setDueTime(value.replace(/[^0-9:]/g, '').slice(0, 5))}
+              keyboardType="numbers-and-punctuation"
+              style={stylesThemed.compactInput}
+              placeholder="HH:MM"
+              placeholderTextColor={UI.faint}
+            />
+          ) : null}
         </View>
 
         <Pressable style={stylesThemed.scheduleRow}>
@@ -652,7 +735,13 @@ export default function TaskInputScreen() {
                   </Pressable>
                 </View>
                 <View style={stylesThemed.draftMeta}>
-                  {[draft.category, draft.priority, draft.estimate, draft.schedule].map((item) => (
+                  {[
+                    draft.category,
+                    draft.priority,
+                    draft.estimated_minutes ? `${draft.estimated_minutes} min` : null,
+                    draft.due_time ?? draft.preferred_time,
+                    draft.schedule,
+                  ].filter(Boolean).map((item) => (
                     <View key={item} style={stylesThemed.draftPill}>
                       <Text style={stylesThemed.draftPillText}>{item}</Text>
                     </View>

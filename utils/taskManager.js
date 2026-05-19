@@ -1,5 +1,25 @@
 import { supabase } from './supabase';
 import { trackEvent } from './eventTracker';
+import {
+  LOCAL_COLLECTIONS,
+  enqueueSyncOperation,
+  findLocalItem,
+  getLocalItems,
+  materializeLocalItem,
+  saveLocalItem,
+  softDeleteLocalItem,
+  updateLocalItem,
+} from './localStore';
+import { processSyncQueue } from './sync';
+import {
+  completeRhythm,
+  getRhythmDueKey,
+  getRhythmTimingState,
+  getRhythms,
+  isRhythmDue,
+  updateRhythm,
+} from './rhythmManager';
+import { getDurationFitScore, getEstimatedMinutes } from './duration';
 
 const IMPORTANCE_WEIGHTS = {
   kinda: 1,
@@ -22,11 +42,214 @@ function parseDifficulty(difficulty) {
   return clamp(Number.isNaN(parsed) ? 3 : parsed, 1, 5);
 }
 
+function asRemoteTaskId(task, fallbackId) {
+  const candidate = task?.remote_id ?? task?.id ?? fallbackId;
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+    String(candidate ?? ''),
+  )
+    ? candidate
+    : null;
+}
+
+function isRhythmInstanceId(id) {
+  return String(id ?? '').startsWith('rhythm_instance:');
+}
+
+function parseRhythmInstanceId(id) {
+  const [, rhythmId] = String(id ?? '').split(':');
+  return rhythmId || null;
+}
+
+function parseRhythmInstanceDueKey(id) {
+  const parts = String(id ?? '').split(':');
+  return parts.length > 2 ? parts.slice(2).join(':') : null;
+}
+
+function difficultyFromRhythm(rhythm) {
+  if (rhythm?.difficulty) {
+    return rhythm.difficulty;
+  }
+  if (Array.isArray(rhythm?.micro_steps) && rhythm.micro_steps.length >= 5) {
+    return '3';
+  }
+  if ((rhythm?.estimated_minutes ?? 0) >= 45) {
+    return '3';
+  }
+  return '2';
+}
+
+export function createRhythmInstance(rhythm) {
+  if (!rhythm?.id || rhythm.status === 'archived' || rhythm.deleted_at) {
+    return null;
+  }
+
+  const period = getRhythmDueKey(rhythm);
+  const timing = getRhythmTimingState(rhythm);
+  const rhythmId = rhythm.remote_id ?? rhythm.id;
+
+  return {
+    id: `rhythm_instance:${rhythmId}:${period}`,
+    type: 'rhythm_instance',
+    source: 'rhythm',
+    rhythm_id: rhythmId,
+    status: 'active',
+    due_key: period,
+    timing_state: timing.state,
+    timing_reason: timing.reason,
+    timing: timing,
+    local_rhythm_id: rhythm.local_id ?? null,
+    local_id: rhythm.local_id ?? null,
+    remote_id: rhythm.remote_id ?? null,
+    title: rhythm.title,
+    frequency: rhythm.frequency ?? null,
+    scheduling_style: rhythm.scheduling_style ?? null,
+    fixed_days: rhythm.fixed_days ?? null,
+    preferred_days: rhythm.preferred_days ?? null,
+    fixed_dates: rhythm.fixed_dates ?? null,
+    preferred_dates: rhythm.preferred_dates ?? null,
+    category: rhythm.category ?? 'rhythm',
+    importance: rhythm.importance ?? 'a_lot',
+    difficulty: difficultyFromRhythm(rhythm),
+    estimated_minutes: rhythm.estimated_minutes ?? null,
+    preferred_time: rhythm.preferred_time ?? null,
+    scheduled_time: rhythm.scheduled_time ?? null,
+    next_due_at: rhythm.next_due_at ?? null,
+    due_date: rhythm.next_due_at ?? null,
+    streak: rhythm.current_streak ?? 0,
+    current_streak: rhythm.current_streak ?? 0,
+    micro_steps: rhythm.micro_steps ?? null,
+    created_at: rhythm.next_due_at ?? rhythm.created_at ?? new Date().toISOString(),
+    skip_count: rhythm.defer_count ?? rhythm.skip_count ?? 0,
+  };
+}
+
+async function getLocalTasks(userId) {
+  const allLocalItems = await getLocalItems(LOCAL_COLLECTIONS.tasks, userId, {
+    includeDeleted: true,
+  });
+  const tasks = allLocalItems
+    .filter((item) => !item.deleted_at)
+    .map(materializeLocalItem)
+    .filter((task) => task?.status === 'active' && !task.deleted_at)
+    .map((task) => ({ ...task, type: 'task', source: 'task' }));
+
+  return { allLocalItems, tasks };
+}
+
+async function getLocalRhythmQueueItems(userId, now = new Date(), { includeFuture = false } = {}) {
+  const allLocalItems = await getLocalItems(LOCAL_COLLECTIONS.rhythms, userId, {
+    includeDeleted: true,
+  });
+  const rhythms = allLocalItems
+    .filter((item) => !item.deleted_at)
+    .map(materializeLocalItem)
+    .filter((rhythm) => rhythm?.status === 'active' && !rhythm.deleted_at);
+  const rhythmItems = rhythms
+    .filter((rhythm) => includeFuture || isRhythmDue(rhythm, now))
+    .map(createRhythmInstance)
+    .filter(Boolean);
+
+  return { rhythms, rhythmItems };
+}
+
+async function getRhythmQueueItems(userId, now = new Date(), { includeFuture = false } = {}) {
+  try {
+    const rhythms = await getRhythms(userId);
+    return rhythms
+      .filter((rhythm) => includeFuture || isRhythmDue(rhythm, now))
+      .map(createRhythmInstance)
+      .filter(Boolean);
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[tasks] rhythm queue merge failed:', error?.message ?? error);
+    }
+    return [];
+  }
+}
+
+function dedupeQueueItems(items) {
+  const byId = new Map();
+  for (const item of items) {
+    if (item?.id && !byId.has(item.id)) {
+      byId.set(item.id, item);
+    }
+  }
+  return [...byId.values()];
+}
+
+function sortQueueItems(items, session) {
+  return [...items].sort(
+    (a, b) => scoreTask(b, session?.profile, session) - scoreTask(a, session?.profile, session),
+  );
+}
+
+function logExecutionQueueDebug({
+  localTaskCount,
+  localRhythmCount,
+  rhythmInstanceCount,
+  finalQueue,
+  session,
+}) {
+  if (!__DEV__) {
+    return;
+  }
+
+  const selected = finalQueue[0] ?? null;
+  const selectedTiming = selected?.type === 'rhythm_instance'
+    ? selected.timing ?? getRhythmTimingState(selected)
+    : null;
+  console.log('[home] execution queue:', {
+    localTaskCount,
+    localRhythmCount,
+    generatedRhythmInstanceCount: rhythmInstanceCount,
+    finalExecutionQueueCount: finalQueue.length,
+    selectedItemType: selected?.type ?? null,
+    selectedItemTitle: selected?.title ?? null,
+    selectedScore: selected ? scoreTask(selected, session?.profile, session) : null,
+    selectedReason: selectedTiming?.reason ?? null,
+  });
+}
+
 function scoreTask(task, userProfile, session) {
   const importance = IMPORTANCE_WEIGHTS[task.importance] ?? IMPORTANCE_WEIGHTS.kinda;
   const difficulty = parseDifficulty(task.difficulty);
   const easiness = 6 - difficulty;
   let score = importance * 0.6 + easiness * 0.4;
+
+  if (task.type === 'rhythm_instance') {
+    const timing = task.timing ?? getRhythmTimingState(task);
+    if (timing.state === 'future') {
+      score -= 8;
+    } else if (timing.state === 'eligible') {
+      score += task.preferred_time === 'anytime' ? 0.15 : 0.65;
+    } else if (timing.state === 'due') {
+      score += 2.25;
+    } else if (timing.state === 'overdue') {
+      score += 3.25;
+    }
+
+    if (__DEV__) {
+      console.log('[queue] rhythm score:', {
+        title: task.title,
+        frequency: task.frequency,
+        fixed_days: task.fixed_days,
+        preferred_days: task.preferred_days,
+        preferred_time: task.preferred_time,
+        scheduled_time: task.scheduled_time,
+        next_due_at: task.next_due_at,
+        timingState: timing.state,
+        score,
+        reason: timing.reason,
+      });
+    }
+  }
+
+  score += getDurationFitScore(task, {
+    userProfile,
+    session,
+    momentum: session?.momentum,
+    consecutiveSkips: session?.consecutiveSkips,
+  }).score;
 
   if ((task.skip_count ?? 0) >= 2) {
     score *= 0.7;
@@ -54,6 +277,23 @@ export function selectNextTask(tasks, userProfile = null, session = null) {
   })[0];
 }
 
+export function getTaskDurationSignal(task, userProfile = null, session = null) {
+  const duration = getEstimatedMinutes(task, userProfile);
+  const fit = getDurationFitScore(task, {
+    userProfile,
+    session,
+    momentum: session?.momentum,
+    consecutiveSkips: session?.consecutiveSkips,
+  });
+
+  return {
+    ...duration,
+    fitScore: fit.score,
+    reason: fit.reason,
+    suggestBreakdown: fit.suggestBreakdown,
+  };
+}
+
 export async function getSessionState(userId) {
   if (!userId) {
     return {
@@ -68,22 +308,36 @@ export async function getSessionState(userId) {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
 
-  const [{ data: profile }, { data: events }, { count: tasksToday }] = await Promise.all([
-    supabase.from('behavioral_profiles').select('*').eq('user_id', userId).maybeSingle(),
-    supabase
-      .from('behavioral_events')
-      .select('event_type, created_at, momentum_at_event, difficulty_level')
-      .eq('user_id', userId)
-      .gte('created_at', today.toISOString())
-      .order('created_at', { ascending: false })
-      .limit(25),
-    supabase
-      .from('tasks')
-      .select('id', { count: 'exact', head: true })
-      .eq('user_id', userId)
-      .eq('status', 'completed')
-      .gte('completed_at', today.toISOString()),
-  ]);
+  let profile = null;
+  let events = [];
+  let tasksToday = 0;
+
+  try {
+    const [profileResult, eventResult, taskResult] = await Promise.all([
+      supabase.from('behavioral_profiles').select('*').eq('user_id', userId).maybeSingle(),
+      supabase
+        .from('behavioral_events')
+        .select('event_type, created_at, momentum_at_event, difficulty_level')
+        .eq('user_id', userId)
+        .gte('created_at', today.toISOString())
+        .order('created_at', { ascending: false })
+        .limit(25),
+      supabase
+        .from('tasks')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', userId)
+        .eq('status', 'completed')
+        .gte('completed_at', today.toISOString()),
+    ]);
+
+    profile = profileResult.data ?? null;
+    events = eventResult.data ?? [];
+    tasksToday = taskResult.count ?? 0;
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[tasks] session state cloud fetch failed:', error?.message ?? error);
+    }
+  }
 
   const recentEvents = events ?? [];
   let consecutiveSkips = 0;
@@ -109,30 +363,215 @@ export async function getSessionState(userId) {
     momentum,
     consecutiveSkips,
     difficultyLevel,
-    tasksToday: tasksToday ?? 0,
-    profile: profile ?? null,
+    tasksToday,
+    profile,
   };
 }
 
-export async function getActiveQueue(userId) {
+export async function getExecutionQueue(userId, options = {}) {
   if (!userId) {
     return [];
   }
 
-  const { data, error } = await supabase
-    .from('tasks')
-    .select('*')
-    .eq('user_id', userId)
-    .eq('status', 'active');
+  const now = new Date();
+  const [session, localTaskState, localRhythmState] = await Promise.all([
+    options.session || options.localOnly
+      ? Promise.resolve(options.session ?? {
+          momentum: 50,
+          consecutiveSkips: 0,
+          difficultyLevel: 3,
+          tasksToday: 0,
+          profile: null,
+        })
+      : getSessionState(userId),
+    getLocalTasks(userId),
+    getLocalRhythmQueueItems(userId, now, { includeFuture: options.includeFutureRhythms }),
+  ]);
+  const localQueue = sortQueueItems(
+    dedupeQueueItems([...localTaskState.tasks, ...localRhythmState.rhythmItems]),
+    session,
+  );
 
-  if (error) {
-    throw error;
+  if (options.localOnly) {
+    logExecutionQueueDebug({
+      localTaskCount: localTaskState.tasks.length,
+      localRhythmCount: localRhythmState.rhythms.length,
+      rhythmInstanceCount: localRhythmState.rhythmItems.length,
+      finalQueue: localQueue,
+      session,
+    });
+    return localQueue;
   }
 
-  const session = await getSessionState(userId);
-  return [...(data ?? [])].sort(
-    (a, b) => scoreTask(b, session.profile, session) - scoreTask(a, session.profile, session),
-  );
+  try {
+    const [taskResult, rhythmItems] = await Promise.all([
+      supabase
+        .from('tasks')
+        .select('*')
+        .eq('user_id', userId)
+        .eq('status', 'active'),
+      getRhythmQueueItems(userId, now, { includeFuture: options.includeFutureRhythms }),
+    ]);
+    const { data, error } = taskResult;
+
+    if (error) {
+      throw error;
+    }
+
+    const localByRemote = new Map(
+      localTaskState.allLocalItems
+        .map(materializeLocalItem)
+        .filter(
+          (task) => task?.remote_id && (task.sync_status !== 'synced' || task.deleted_at),
+        )
+        .map((task) => [task.remote_id, task]),
+    );
+    await Promise.all(
+      (data ?? [])
+        .filter((task) => !localByRemote.has(task.id))
+        .map((task) =>
+          saveLocalItem(LOCAL_COLLECTIONS.tasks, userId, task, {
+            local_id: task.id,
+            remote_id: task.id,
+            sync_status: 'synced',
+            prefix: 'task',
+          }).catch((error) => {
+            if (__DEV__) {
+              console.warn('[tasks] local cache write skipped:', error?.message ?? error);
+            }
+          }),
+        ),
+    );
+    const mergedTasks = [
+      ...(data ?? [])
+        .map((task) => ({ ...(localByRemote.get(task.id) ?? task), type: 'task', source: 'task' }))
+        .filter((task) => !task.deleted_at && task.status === 'active'),
+      ...localTaskState.tasks.filter((task) => !task.remote_id),
+    ];
+    const finalQueue = sortQueueItems(dedupeQueueItems([...mergedTasks, ...rhythmItems]), session);
+    logExecutionQueueDebug({
+      localTaskCount: localTaskState.tasks.length,
+      localRhythmCount: localRhythmState.rhythms.length,
+      rhythmInstanceCount: rhythmItems.length,
+      finalQueue,
+      session,
+    });
+    return finalQueue;
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[tasks] cloud queue fetch failed; using local tasks:', error?.message ?? error);
+    }
+  }
+
+  return localQueue;
+}
+
+export async function getActiveQueue(userId, options = {}) {
+  return getExecutionQueue(userId, options);
+}
+
+export async function createTask(userId, taskData) {
+  if (!userId) {
+    throw new Error('Authenticated user_id is required.');
+  }
+
+  const now = new Date().toISOString();
+  const payload = {
+    ...taskData,
+    user_id: userId,
+    status: taskData.status ?? 'active',
+    created_at: taskData.created_at ?? now,
+  };
+
+  const local = await saveLocalItem(LOCAL_COLLECTIONS.tasks, userId, payload, { prefix: 'task' });
+  await enqueueSyncOperation({
+    type: 'create_task',
+    entity: 'task',
+    local_id: local.local_id,
+    payload,
+  });
+  void processSyncQueue();
+
+  return materializeLocalItem(local);
+}
+
+export async function createTasks(userId, tasks) {
+  const created = [];
+  for (const task of tasks) {
+    created.push(await createTask(userId, task));
+  }
+  return created;
+}
+
+async function getLocalTask(taskId, userId) {
+  return findLocalItem(LOCAL_COLLECTIONS.tasks, taskId, userId);
+}
+
+export async function updateTask(taskId, userId, updates) {
+  const existing = await getLocalTask(taskId, userId);
+  let local = existing;
+
+  if (!local) {
+    try {
+      const { data } = await supabase
+        .from('tasks')
+        .select('*')
+        .eq('id', taskId)
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (data) {
+        local = await saveLocalItem(LOCAL_COLLECTIONS.tasks, userId, data, {
+          local_id: data.id,
+          remote_id: data.id,
+          sync_status: 'synced',
+          prefix: 'task',
+        });
+      }
+    } catch (error) {
+      if (__DEV__) {
+        console.warn('[tasks] cloud task lookup failed:', error?.message ?? error);
+      }
+    }
+  }
+
+  if (!local) {
+    throw new Error('Task not found on this device.');
+  }
+
+  const updated = await updateLocalItem(LOCAL_COLLECTIONS.tasks, local.local_id, userId, updates);
+  await enqueueSyncOperation({
+    type: 'update_task',
+    entity: 'task',
+    local_id: updated.local_id,
+    remote_id: updated.remote_id,
+    payload: updates,
+  });
+  void processSyncQueue();
+
+  return materializeLocalItem(updated);
+}
+
+export async function deleteTask(taskId, userId) {
+  const local =
+    (await getLocalTask(taskId, userId)) ??
+    (await saveLocalItem(
+      LOCAL_COLLECTIONS.tasks,
+      userId,
+      { id: taskId, user_id: userId, status: 'archived' },
+      { local_id: taskId, remote_id: taskId, sync_status: 'synced', prefix: 'task' },
+    ));
+  const deleted = await softDeleteLocalItem(LOCAL_COLLECTIONS.tasks, local.local_id, userId);
+  await enqueueSyncOperation({
+    type: 'delete_task',
+    entity: 'task',
+    local_id: deleted.local_id,
+    remote_id: deleted.remote_id ?? taskId,
+    payload: { user_id: userId },
+  });
+  void processSyncQueue();
+
+  return materializeLocalItem(deleted);
 }
 
 export async function updateMomentum(userId, event) {
@@ -144,39 +583,55 @@ export async function updateMomentum(userId, event) {
   await supabase
     .from('behavioral_profiles')
     .update({ momentum_avg: momentum, last_updated: new Date().toISOString() })
-    .eq('user_id', userId);
+    .eq('user_id', userId)
+    .then(({ error }) => {
+      if (error) {
+        throw error;
+      }
+    })
+    .catch((error) => {
+      if (__DEV__) {
+        console.warn('[tasks] momentum cloud update queued by future events:', error?.message ?? error);
+      }
+    });
 
   return momentum;
 }
 
 export async function completeTask(taskId, userId) {
-  const { data: task, error: fetchError } = await supabase
-    .from('tasks')
-    .select('*')
-    .eq('id', taskId)
-    .eq('user_id', userId)
-    .maybeSingle();
+  if (isRhythmInstanceId(taskId)) {
+    const rhythmId = parseRhythmInstanceId(taskId);
+    const dueKey = parseRhythmInstanceDueKey(taskId);
+    if (!rhythmId) {
+      throw new Error('Rhythm instance is missing a rhythm id.');
+    }
 
-  if (fetchError) {
-    throw fetchError;
+    const momentum = await updateMomentum(userId, 'task_completed');
+    const rhythm = await completeRhythm(rhythmId, userId, dueKey);
+    await trackEvent(
+      'rhythm_completed',
+      {
+        task_id: null,
+        task_category: rhythm?.category ?? 'rhythm',
+        difficulty_level: difficultyFromRhythm(rhythm),
+        momentum_at_event: momentum,
+      },
+      userId,
+    );
+
+    return { ok: true, momentum, rhythm };
   }
 
   const momentum = await updateMomentum(userId, 'task_completed');
-
-  const { error } = await supabase
-    .from('tasks')
-    .update({ status: 'completed', completed_at: new Date().toISOString() })
-    .eq('id', taskId)
-    .eq('user_id', userId);
-
-  if (error) {
-    throw error;
-  }
+  const task = await updateTask(taskId, userId, {
+    status: 'completed',
+    completed_at: new Date().toISOString(),
+  });
 
   await trackEvent(
     'task_completed',
     {
-      task_id: taskId,
+      task_id: asRemoteTaskId(task, taskId),
       task_category: task?.category ?? null,
       difficulty_level: task?.difficulty ?? null,
       momentum_at_event: momentum,
@@ -188,34 +643,76 @@ export async function completeTask(taskId, userId) {
 }
 
 export async function skipTask(taskId, userId) {
-  const { data: task, error: fetchError } = await supabase
-    .from('tasks')
-    .select('*')
-    .eq('id', taskId)
-    .eq('user_id', userId)
-    .maybeSingle();
+  if (isRhythmInstanceId(taskId)) {
+    const rhythmId = parseRhythmInstanceId(taskId);
+    let rhythm = null;
+    try {
+      rhythm = (await getRhythms(userId)).find(
+        (item) => item.id === rhythmId || item.remote_id === rhythmId || item.local_id === rhythmId,
+      );
+    } catch (error) {
+      if (__DEV__) {
+        console.warn('[tasks] rhythm skip lookup failed:', error?.message ?? error);
+      }
+    }
+    const nextDeferCount = (rhythm?.defer_count ?? rhythm?.skip_count ?? 0) + 1;
+    const timing = rhythm ? getRhythmTimingState(rhythm) : { state: 'eligible' };
+    const momentum = await updateMomentum(userId, 'task_skipped');
+    if (rhythmId) {
+      await updateRhythm(rhythmId, userId, { defer_count: nextDeferCount }).catch((error) => {
+        if (__DEV__) {
+          console.warn('[tasks] rhythm defer update failed:', error?.message ?? error);
+        }
+      });
+    }
+    await trackEvent(
+      'rhythm_skipped',
+      {
+        task_id: null,
+        task_category: 'rhythm',
+        difficulty_level: null,
+        momentum_at_event: momentum,
+        consecutive_skips_at_event: nextDeferCount,
+      },
+      userId,
+    );
 
-  if (fetchError) {
-    throw fetchError;
+    const shouldDefer =
+      timing.state === 'eligible' || timing.state === 'due' || timing.state === 'overdue';
+    return {
+      ok: true,
+      momentum,
+      rhythmId,
+      timingState: timing.state,
+      deferredUntil: shouldDefer
+        ? new Date(Date.now() + 10 * 60 * 1000).toISOString()
+        : null,
+      message: shouldDefer ? 'Deferred for 10 minutes.' : null,
+    };
   }
 
+  const localTask = await getLocalTask(taskId, userId);
+  let task = materializeLocalItem(localTask);
+  if (!task) {
+    const { data, error } = await supabase
+      .from('tasks')
+      .select('*')
+      .eq('id', taskId)
+      .eq('user_id', userId)
+      .maybeSingle();
+    if (error) {
+      throw error;
+    }
+    task = data;
+  }
   const nextSkipCount = (task?.skip_count ?? 0) + 1;
   const momentum = await updateMomentum(userId, 'task_skipped');
-
-  const { error } = await supabase
-    .from('tasks')
-    .update({ skip_count: nextSkipCount })
-    .eq('id', taskId)
-    .eq('user_id', userId);
-
-  if (error) {
-    throw error;
-  }
+  await updateTask(taskId, userId, { skip_count: nextSkipCount });
 
   await trackEvent(
     'task_skipped',
     {
-      task_id: taskId,
+      task_id: asRemoteTaskId(task, taskId),
       task_category: task?.category ?? null,
       difficulty_level: task?.difficulty ?? null,
       momentum_at_event: momentum,

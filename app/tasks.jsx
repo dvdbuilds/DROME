@@ -15,7 +15,11 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/utils/AuthContext';
-import { supabase } from '@/utils/supabase';
+import {
+  deleteTask as deleteTaskLocalFirst,
+  getActiveQueue,
+  updateTask as updateTaskLocalFirst,
+} from '@/utils/taskManager';
 
 const UI = {
   bg: '#030508',
@@ -39,6 +43,13 @@ const PRIORITIES = [
   { label: 'Medium', value: 'a_lot', difficulty: '3' },
   { label: 'High', value: 'critical', difficulty: '5' },
 ];
+const ESTIMATES = [
+  { label: '5 min', value: 5 },
+  { label: '15 min', value: 15 },
+  { label: '30 min', value: 30 },
+  { label: '1 hour', value: 60 },
+];
+const TIME_OPTIONS = ['anytime', 'morning', 'afternoon', 'evening', 'night'];
 
 export default function TasksScreen() {
   const router = useRouter();
@@ -59,24 +70,17 @@ export default function TasksScreen() {
     setIsLoading(true);
     setMessage(null);
 
-    const { data, error } = await supabase
-      .from('tasks')
-      .select('*')
-      .eq('user_id', user.id)
-      .eq('status', 'active')
-      .order('created_at', { ascending: true });
-
-    setIsLoading(false);
-
-    if (error) {
+    try {
+      const data = await getActiveQueue(user.id, { includeFutureRhythms: true });
+      setTasks(data ?? []);
+      setIsLoading(false);
+    } catch (error) {
+      setIsLoading(false);
       if (__DEV__) {
         console.warn('[tasks] fetch failed:', error.message ?? error);
       }
-      setMessage('Could not load tasks.');
-      return;
+      setMessage('Could not load cloud tasks. Showing what is saved on this device.');
     }
-
-    setTasks(data ?? []);
   }, [user?.id]);
 
   useFocusEffect(
@@ -86,21 +90,15 @@ export default function TasksScreen() {
   );
 
   async function updateTask(taskId, patch) {
-    const { error } = await supabase
-      .from('tasks')
-      .update(patch)
-      .eq('id', taskId)
-      .eq('user_id', user.id);
-
-    if (error) {
+    try {
+      await updateTaskLocalFirst(taskId, user.id, patch);
+      await fetchTasks();
+    } catch (error) {
       if (__DEV__) {
         console.warn('[tasks] update failed:', error.message ?? error);
       }
-      setMessage('Could not update task.');
-      return;
+      setMessage("Saved on this device. Will sync when you're online.");
     }
-
-    await fetchTasks();
   }
 
   function updateLocalTask(taskId, patch) {
@@ -368,6 +366,78 @@ export default function TasksScreen() {
               })}
             </View>
 
+            <View style={stylesThemed.row}>
+              {ESTIMATES.map((estimate) => {
+                const active = Number(task.estimated_minutes) === estimate.value;
+                return (
+                  <Pressable
+                    key={estimate.value}
+                    style={[stylesThemed.pill, active && stylesThemed.pillActive]}
+                    onPress={() =>
+                      updateTask(task.id, {
+                        estimated_minutes: active ? null : estimate.value,
+                      })
+                    }>
+                    <Text style={[stylesThemed.pillText, active && stylesThemed.pillTextActive]}>
+                      {estimate.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+              <TextInput
+                value={task.estimated_minutes ? String(task.estimated_minutes) : ''}
+                onChangeText={(value) =>
+                  updateLocalTask(task.id, {
+                    estimated_minutes: value.replace(/[^0-9]/g, ''),
+                  })
+                }
+                onEndEditing={() =>
+                  updateTask(task.id, {
+                    estimated_minutes: Number(task.estimated_minutes) || null,
+                  })
+                }
+                keyboardType="number-pad"
+                style={[stylesThemed.input, { flexBasis: 96, flexGrow: 0 }]}
+                placeholder="Custom"
+                placeholderTextColor={UI.faint}
+              />
+            </View>
+
+            <View style={stylesThemed.row}>
+              {TIME_OPTIONS.map((time) => {
+                const active = (task.preferred_time ?? 'anytime') === time;
+                return (
+                  <Pressable
+                    key={time}
+                    style={[stylesThemed.pill, active && stylesThemed.pillActive]}
+                    onPress={() => updateTask(task.id, { preferred_time: time, due_time: null })}>
+                    <Text style={[stylesThemed.pillText, active && stylesThemed.pillTextActive]}>
+                      {time}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+              <TextInput
+                value={task.due_time ?? ''}
+                onChangeText={(value) =>
+                  updateLocalTask(task.id, {
+                    due_time: value.replace(/[^0-9:]/g, '').slice(0, 5),
+                    preferred_time: 'exact',
+                  })
+                }
+                onEndEditing={() =>
+                  updateTask(task.id, {
+                    due_time: task.due_time || null,
+                    preferred_time: task.due_time ? 'exact' : 'anytime',
+                  })
+                }
+                keyboardType="numbers-and-punctuation"
+                style={[stylesThemed.input, { flexBasis: 96, flexGrow: 0 }]}
+                placeholder="HH:MM"
+                placeholderTextColor={UI.faint}
+              />
+            </View>
+
             <View style={stylesThemed.actions}>
               <Pressable
                 style={[stylesThemed.action, stylesThemed.actionPrimary]}
@@ -392,16 +462,15 @@ export default function TasksScreen() {
               <Pressable
                 style={[stylesThemed.action, stylesThemed.actionDanger]}
                 onPress={async () => {
-                  const { error } = await supabase
-                    .from('tasks')
-                    .delete()
-                    .eq('id', task.id)
-                    .eq('user_id', user.id);
-                  if (error) {
-                    setMessage('Could not delete task.');
-                    return;
+                  try {
+                    await deleteTaskLocalFirst(task.id, user.id);
+                    await fetchTasks();
+                  } catch (error) {
+                    if (__DEV__) {
+                      console.warn('[tasks] delete failed:', error.message ?? error);
+                    }
+                    setMessage("Saved on this device. Will sync when you're online.");
                   }
-                  await fetchTasks();
                 }}>
                 <Text style={stylesThemed.actionText}>Delete</Text>
               </Pressable>

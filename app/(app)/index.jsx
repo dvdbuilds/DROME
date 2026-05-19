@@ -2,7 +2,7 @@ import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import NetInfo from '@react-native-community/netinfo';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useFocusEffect } from '@react-navigation/native';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -27,8 +27,9 @@ import { useAuth } from '@/utils/AuthContext';
 import { getBreakdownSteps } from '@/utils/breakdown';
 import {
   completeTask,
-  getActiveQueue,
+  getExecutionQueue,
   getSessionState,
+  getTaskDurationSignal,
   selectNextTask,
   skipTask,
 } from '@/utils/taskManager';
@@ -72,6 +73,10 @@ function isDueToday(dueDate) {
 }
 
 function getTaskMeta(task) {
+  if (task?.type === 'rhythm_instance' && Number(task?.streak) > 0) {
+    return `${task.streak} day streak`;
+  }
+
   if (task?.estimated_minutes) {
     return `${task.estimated_minutes} min`;
   }
@@ -89,6 +94,10 @@ function getTaskTitle(task) {
 }
 
 function getTaskCategory(task) {
+  if (task?.type === 'rhythm_instance') {
+    return "TODAY'S RHYTHM";
+  }
+
   return "TODAY'S TASK";
 }
 
@@ -128,6 +137,7 @@ export default function HomeScreen() {
   const [isBreakdownLoading, setIsBreakdownLoading] = useState(false);
   const [breakdownMessage, setBreakdownMessage] = useState(null);
   const [smartSelection, setSmartSelection] = useState(null);
+  const deferTimers = useRef(new Map());
 
   const cardTranslateX = useSharedValue(0);
   const cardOpacity = useSharedValue(1);
@@ -158,12 +168,17 @@ export default function HomeScreen() {
   const completedBreakdownSteps = breakdownSteps.filter((step) => step.completed).length;
   const allBreakdownStepsComplete =
     isBreakdownOpen && breakdownSteps.length > 0 && completedBreakdownSteps === breakdownSteps.length;
+  const durationSignal = currentTask
+    ? getTaskDurationSignal(currentTask, profile, sessionState)
+    : null;
 
   useEffect(() => {
-    console.log('[home] activeTasks:', activeTasks);
-    console.log('[home] currentTask:', currentTask);
-    console.log('[home] previewTasks:', previewTasks);
-    console.log('[home] remainingCount:', remainingCount);
+    if (__DEV__) {
+      console.log('[home] activeTasks:', activeTasks);
+      console.log('[home] currentTask:', currentTask);
+      console.log('[home] previewTasks:', previewTasks);
+      console.log('[home] remainingCount:', remainingCount);
+    }
   }, [activeTasks, currentTask, previewTasks, remainingCount]);
 
   const loadQueue = useCallback(async () => {
@@ -173,22 +188,35 @@ export default function HomeScreen() {
     }
 
     setErrorMessage(null);
-    setIsLoading(true);
 
     try {
+      const localTasks = await getExecutionQueue(user.id, { localOnly: true });
+      if (localTasks.length > 0) {
+        setQueue(localTasks);
+        setIsLoading(false);
+      } else {
+        setIsLoading(true);
+      }
+
       const [tasks, nextSessionState] = await Promise.all([
-        getActiveQueue(user.id),
+        getExecutionQueue(user.id),
         getSessionState(user.id),
       ]);
 
-      console.log('[home] fetched task count:', tasks.length);
+      if (__DEV__) {
+        console.log('[home] fetched task count:', tasks.length);
+        console.log('[home] selected item:', {
+          type: tasks[0]?.type ?? null,
+          title: tasks[0]?.title ?? null,
+        });
+      }
       setQueue(tasks);
       setSessionState(nextSessionState);
       setSkippedTaskId((id) => (tasks.some((task) => task.id !== id) ? id : null));
       return { tasks, session: nextSessionState };
     } catch (error) {
-      console.log('[home] fetch error:', error?.message ?? error);
       if (__DEV__) {
+        console.log('[home] fetch error:', error?.message ?? error);
         console.warn('[home] queue load failed:', error?.message ?? error);
       }
       setErrorMessage('Could not load your queue. Try again in a moment.');
@@ -202,9 +230,19 @@ export default function HomeScreen() {
     void loadQueue();
   }, [loadQueue]);
 
+  useEffect(
+    () => () => {
+      deferTimers.current.forEach((timer) => clearTimeout(timer));
+      deferTimers.current.clear();
+    },
+    [],
+  );
+
   useFocusEffect(
     useCallback(() => {
-      console.log('Home focused, refetching tasks');
+      if (__DEV__) {
+        console.log('Home focused, refetching tasks');
+      }
       void loadQueue();
     }, [loadQueue]),
   );
@@ -290,6 +328,25 @@ export default function HomeScreen() {
 
         if (action === 'skip') {
           setSkippedTaskId(currentTask.id);
+          if (result?.message) {
+            setErrorMessage(result.message);
+          }
+          if (result?.deferredUntil) {
+            const delay = Math.max(
+              0,
+              new Date(result.deferredUntil).getTime() - Date.now(),
+            );
+            const existingTimer = deferTimers.current.get(currentTask.id);
+            if (existingTimer) {
+              clearTimeout(existingTimer);
+            }
+            const timer = setTimeout(() => {
+              setSkippedTaskId((id) => (id === currentTask.id ? null : id));
+              deferTimers.current.delete(currentTask.id);
+              void loadQueue();
+            }, delay);
+            deferTimers.current.set(currentTask.id, timer);
+          }
         } else {
           setSkippedTaskId(null);
           setSmartSelection(null);
@@ -1093,6 +1150,8 @@ export default function HomeScreen() {
                 </View>
                 {smartSelection?.taskId === currentTask.id && smartSelection?.reason ? (
                   <Text style={stylesThemed.smartReasonText}>{smartSelection.reason}</Text>
+                ) : durationSignal?.reason ? (
+                  <Text style={stylesThemed.smartReasonText}>{durationSignal.reason}</Text>
                 ) : null}
 
                 {isBreakdownOpen ? (

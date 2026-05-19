@@ -2,7 +2,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Crypto from 'expo-crypto';
 import nlp from 'compromise';
 
-import { supabase } from './supabase';
+import { LOCAL_COLLECTIONS, enqueueSyncOperation, saveLocalItem } from './localStore';
+import { processSyncQueue } from './sync';
 
 const CORRECTION_QUEUE_KEY = 'classification_correction_queue';
 
@@ -177,16 +178,25 @@ export async function saveCorrection(taskTitle, predictedCategory, correctCatego
   }
 
   try {
-    const { error } = await supabase.from('classification_corrections').insert(correction);
-    if (error) {
-      throw error;
-    }
-    return { ok: true, data: { ...correction, synced: true } };
+    const local = await saveLocalItem(
+      LOCAL_COLLECTIONS.classificationCorrections,
+      userId,
+      correction,
+      { local_id: correction.id, prefix: 'correction' },
+    );
+    await enqueueSyncOperation({
+      type: 'create_classification_correction',
+      entity: 'classification_correction',
+      local_id: local.local_id,
+      payload: correction,
+    });
+    void processSyncQueue();
+    return { ok: true, data: correction, queued: true };
   } catch (error) {
     if (__DEV__) {
-      console.warn('[classifier] correction sync skipped:', error?.message ?? error);
+      console.warn('[classifier] correction local save skipped:', error?.message ?? error);
     }
-    return { ok: true, data: correction, queued: true };
+    return { ok: false, data: correction, message: 'Could not save correction on this device.' };
   }
 }
 

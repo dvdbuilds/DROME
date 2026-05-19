@@ -3,7 +3,7 @@ type SupabaseLike = {
 };
 
 export const RATE_LIMITS = {
-  free: 3,
+  free: 0,
   premium: 100,
 } as const;
 
@@ -31,25 +31,54 @@ export async function checkRateLimit(
   requestType: string,
   supabase: SupabaseLike,
   limits: typeof RATE_LIMITS = RATE_LIMITS,
+  tierOverride?: SubscriptionTier,
 ) {
   const resetAt = nextResetIso();
 
   if (!userId || !requestType || !supabase) {
-    return { allowed: false, remaining: 0, resetAt };
+    console.log('[rateLimit] invalid input', {
+      user_id_exists: Boolean(userId),
+      request_type: requestType || null,
+      supabase_exists: Boolean(supabase),
+    });
+    return {
+      allowed: false,
+      remaining: 0,
+      resetAt,
+      selectedLimit: 0,
+      currentCountToday: 0,
+      tier: 'free' as SubscriptionTier,
+    };
   }
 
   try {
-    const { data: user, error: userError } = await supabase
-      .from('users')
-      .select('subscription')
-      .eq('id', userId)
-      .maybeSingle();
+    let tier = tierOverride;
 
-    if (userError) {
-      return { allowed: false, remaining: 0, resetAt };
+    if (!tier) {
+      const { data: user, error: userError } = await supabase
+        .from('users')
+        .select('subscription')
+        .eq('id', userId)
+        .maybeSingle();
+
+      if (userError) {
+        console.log('[rateLimit] user tier lookup failed', {
+          user_id_exists: Boolean(userId),
+          request_type: requestType,
+        });
+        return {
+          allowed: false,
+          remaining: 0,
+          resetAt,
+          selectedLimit: 0,
+          currentCountToday: 0,
+          tier: 'free' as SubscriptionTier,
+        };
+      }
+
+      tier = normalizeTier(user?.subscription);
     }
 
-    const tier = normalizeTier(user?.subscription);
     const limit = limits[tier] ?? limits.free;
 
     const { count, error: countError } = await supabase
@@ -60,29 +89,86 @@ export async function checkRateLimit(
       .gte('created_at', startOfTodayIso());
 
     if (countError) {
-      return { allowed: false, remaining: 0, resetAt };
+      console.log('[rateLimit] count failed', {
+        user_id_exists: Boolean(userId),
+        request_type: requestType,
+        is_premium: tier === 'premium',
+        selected_limit: limit,
+      });
+      return {
+        allowed: false,
+        remaining: 0,
+        resetAt,
+        selectedLimit: limit,
+        currentCountToday: 0,
+        tier,
+      };
     }
 
     const used = count ?? 0;
+    console.log('[rateLimit] evaluated', {
+      user_id_exists: Boolean(userId),
+      request_type: requestType,
+      is_premium: tier === 'premium',
+      selected_limit: limit,
+      current_count_today: used,
+      remaining: Math.max(limit - used, 0),
+      allowed: used < limit,
+    });
+
     if (used >= limit) {
-      return { allowed: false, remaining: 0, resetAt };
+      return {
+        allowed: false,
+        remaining: 0,
+        resetAt,
+        selectedLimit: limit,
+        currentCountToday: used,
+        tier,
+      };
     }
 
+    // Insert only after all validation has passed and the caller is about to
+    // make the AI provider call.
     const { error: insertError } = await supabase.from('ai_call_log').insert({
       user_id: userId,
       request_type: requestType,
     });
 
     if (insertError) {
-      return { allowed: false, remaining: Math.max(limit - used, 0), resetAt };
+      console.log('[rateLimit] insert failed', {
+        user_id_exists: Boolean(userId),
+        request_type: requestType,
+        is_premium: tier === 'premium',
+        selected_limit: limit,
+        current_count_today: used,
+      });
+      return {
+        allowed: false,
+        remaining: Math.max(limit - used, 0),
+        resetAt,
+        selectedLimit: limit,
+        currentCountToday: used,
+        tier,
+      };
     }
 
     return {
       allowed: true,
       remaining: Math.max(limit - used - 1, 0),
       resetAt,
+      selectedLimit: limit,
+      currentCountToday: used,
+      tier,
     };
-  } catch {
-    return { allowed: false, remaining: 0, resetAt };
+  } catch (error) {
+    console.log('[rateLimit] exception', error instanceof Error ? error.message : 'unknown');
+    return {
+      allowed: false,
+      remaining: 0,
+      resetAt,
+      selectedLimit: 0,
+      currentCountToday: 0,
+      tier: 'free' as SubscriptionTier,
+    };
   }
 }

@@ -64,6 +64,12 @@ create policy "users_update_own"
   using (auth.uid() = id)
   with check (auth.uid() = id);
 
+-- Subscription fields must be admin-controlled. Do not expose client UI or
+-- client-side writes that let users grant themselves premium access.
+-- If you apply these revokes, RevenueCat subscription writes should move to
+-- a trusted Edge Function/service-role path instead of the mobile client.
+revoke update (subscription, subscription_expires_at) on public.users from authenticated;
+
 drop policy if exists "users_delete_own" on public.users;
 create policy "users_delete_own"
   on public.users for delete

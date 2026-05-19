@@ -681,7 +681,7 @@ export default function TaskInputScreen() {
         <Pressable
           accessibilityLabel="Brain dump instead"
           style={stylesThemed.brainDumpLink}
-          onPress={() => router.push('/(app)/brain-dump')}>
+          onPress={() => router.push('/brain-dump')}>
           <MaterialCommunityIcons name="brain" size={24} color={UI.blue2} />
         </Pressable>
 

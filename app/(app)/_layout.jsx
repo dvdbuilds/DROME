@@ -133,7 +133,6 @@ export default function AppTabLayout() {
       />
       <Tabs.Screen name="rhythms" options={{ title: 'Rhythms' }} />
       <Tabs.Screen name="profile" options={{ title: 'Profile' }} />
-      <Tabs.Screen name="brain-dump" options={{ href: null }} />
     </Tabs>
   );
 }

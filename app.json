@@ -53,6 +53,21 @@
       ],
       "expo-notifications",
       [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow DROME to choose screenshots or photos for premium Attachment Dump.",
+          "cameraPermission": "Allow DROME to use your camera for premium Attachment Dump."
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow DROME to use your microphone for premium Voice Dump.",
+          "enableBackgroundPlayback": false,
+          "enableBackgroundRecording": false
+        }
+      ],
+      [
         "@sentry/react-native/expo",
         {
           "organization": "dvdbuilds",

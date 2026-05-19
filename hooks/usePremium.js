@@ -2,14 +2,15 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { useAuth } from '@/utils/AuthContext';
 import {
+  getPremiumStatus,
   initRevenueCat,
-  isPremium as checkIsPremium,
   refreshPremiumStatus as refreshPremiumStatusFn,
 } from '@/utils/subscription';
 
 export function usePremium() {
   const { user } = useAuth();
   const [premium, setPremium] = useState(false);
+  const [premiumSource, setPremiumSource] = useState('none');
   const [loading, setLoading] = useState(true);
 
   const refreshPremiumStatus = useCallback(async () => {
@@ -17,6 +18,7 @@ export function usePremium() {
     try {
       const result = await refreshPremiumStatusFn(user?.id);
       setPremium(Boolean(result.isPremium));
+      setPremiumSource(result.premiumSource ?? 'none');
       return result;
     } finally {
       setLoading(false);
@@ -33,9 +35,10 @@ export function usePremium() {
           await initRevenueCat(user.id);
         }
 
-        const nextIsPremium = await checkIsPremium();
+        const result = await getPremiumStatus(user?.id);
         if (!cancelled) {
-          setPremium(nextIsPremium);
+          setPremium(Boolean(result.isPremium));
+          setPremiumSource(result.premiumSource ?? 'none');
         }
       } finally {
         if (!cancelled) {
@@ -53,6 +56,7 @@ export function usePremium() {
 
   return {
     isPremium: premium,
+    premiumSource,
     loading,
     refreshPremiumStatus,
   };

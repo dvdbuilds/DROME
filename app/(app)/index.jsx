@@ -1334,7 +1334,7 @@ export default function HomeScreen() {
                   </Pressable>
                   <Pressable
                     style={stylesThemed.emptySecondary}
-                    onPress={() => router.push('/(app)/brain-dump')}>
+                    onPress={() => router.push('/brain-dump')}>
                     <Text style={stylesThemed.emptySecondaryText}>Brain dump</Text>
                   </Pressable>
                 </View>
@@ -1475,7 +1475,7 @@ export default function HomeScreen() {
       <Pressable
         accessibilityLabel="Brain dump"
         hitSlop={10}
-        onPress={() => router.push('/(app)/brain-dump')}
+        onPress={() => router.push('/brain-dump')}
         style={stylesThemed.brainDumpButton}>
         <MaterialCommunityIcons name="brain" size={24} color={UI.blue2} />
       </Pressable>

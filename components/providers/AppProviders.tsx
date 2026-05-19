@@ -1,9 +1,57 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { PostHogProvider } from 'posthog-react-native';
-import { type PropsWithChildren } from 'react';
+import { Component, type ErrorInfo, type PropsWithChildren, type ReactNode } from 'react';
 import { I18nextProvider } from 'react-i18next';
 
 import i18n from '@/utils/i18n';
 import { env } from '@/utils/env';
+
+const posthogStorage = {
+  async getItem(key: string) {
+    try {
+      return await AsyncStorage.getItem(key);
+    } catch (error) {
+      if (__DEV__) {
+        console.warn('[posthog] storage read failed:', error);
+      }
+      return null;
+    }
+  },
+  async setItem(key: string, value: string) {
+    try {
+      await AsyncStorage.setItem(key, value);
+    } catch (error) {
+      if (__DEV__) {
+        console.warn('[posthog] storage write failed:', error);
+      }
+    }
+  },
+};
+
+class PostHogBoundary extends Component<
+  PropsWithChildren<{ fallback: ReactNode }>,
+  { hasPostHogError: boolean }
+> {
+  state = { hasPostHogError: false };
+
+  static getDerivedStateFromError() {
+    return { hasPostHogError: true };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    if (__DEV__) {
+      console.warn('[posthog] provider failed:', error, info.componentStack);
+    }
+  }
+
+  render(): ReactNode {
+    if (this.state.hasPostHogError) {
+      return this.props.fallback;
+    }
+
+    return this.props.children;
+  }
+}
 
 export function AppProviders({ children }: PropsWithChildren) {
   const content = <I18nextProvider i18n={i18n}>{children}</I18nextProvider>;
@@ -13,8 +61,16 @@ export function AppProviders({ children }: PropsWithChildren) {
   }
 
   return (
-    <PostHogProvider apiKey={env.posthogApiKey} options={{ host: env.posthogHost }}>
-      {content}
-    </PostHogProvider>
+    <PostHogBoundary fallback={content}>
+      <PostHogProvider
+        apiKey={env.posthogApiKey}
+        options={{
+          host: env.posthogHost,
+          persistence: 'file',
+          customStorage: posthogStorage,
+        }}>
+        {content}
+      </PostHogProvider>
+    </PostHogBoundary>
   );
 }

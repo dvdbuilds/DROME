@@ -90,6 +90,7 @@ function baseTaskProperties(task = {}) {
     has_due_date: Boolean(task.due_date),
     has_due_time: Boolean(task.due_time),
     has_estimated_minutes: Boolean(task.estimated_minutes),
+    preferred_time: task.preferred_time,
   });
 }
 
@@ -226,6 +227,10 @@ export function trackTaskSkipped(_userId, task = {}, session = {}) {
     momentum_at_skip: safeNumber(session.momentum_at_skip ?? session.momentum),
     category: task.category,
     source: itemSource(task),
+    has_due_date: Boolean(task.due_date),
+    has_due_time: Boolean(task.due_time),
+    has_estimated_minutes: Boolean(task.estimated_minutes),
+    preferred_time: task.preferred_time,
   });
 }
 

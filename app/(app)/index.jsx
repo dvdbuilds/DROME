@@ -24,6 +24,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '@/hooks/use-theme';
 import { getSmartNextTask } from '@/ai/selection';
 import { useAuth } from '@/utils/AuthContext';
+import { formatDisplayDate, formatDisplayTime } from '@/utils/dateTime';
 import {
   trackBreakdownAbandoned,
   trackBreakdownCompleted,
@@ -86,6 +87,18 @@ function isDueToday(dueDate) {
   );
 }
 
+function formatTimeLabel(time) {
+  return formatDisplayTime(time);
+}
+
+function getTimingLabel(task) {
+  if (task?.due_time) return formatTimeLabel(task.due_time);
+  if (task?.preferred_time && task.preferred_time !== 'anytime') {
+    return task.preferred_time.charAt(0).toUpperCase() + task.preferred_time.slice(1);
+  }
+  return null;
+}
+
 function getTaskMeta(task) {
   if (task?.type === 'rhythm_instance' && Number(task?.streak) > 0) {
     return `${task.streak} day streak`;
@@ -99,7 +112,11 @@ function getTaskMeta(task) {
     return `${task.micro_steps.length} steps`;
   }
 
-  return task?.due_date ? 'Timed' : 'Open';
+  if (task?.due_date) {
+    return formatDisplayDate(task.due_date) ?? 'Scheduled';
+  }
+
+  return getTimingLabel(task) ?? 'Open';
 }
 
 function getTaskTitle(task) {
@@ -1243,6 +1260,11 @@ export default function HomeScreen() {
                       </Text>
                     </View>
                   )}
+                  {getTimingLabel(currentTask) ? (
+                    <View style={stylesThemed.chip}>
+                      <Text style={stylesThemed.chipText}>{getTimingLabel(currentTask)}</Text>
+                    </View>
+                  ) : null}
                   <DifficultyDots
                     level={taskDifficulty}
                     color={UI.blue2}

@@ -9,18 +9,22 @@ function normalizeLevel(level) {
   }
 
   if (level <= 0 && level >= -160) {
-    return Math.max(0.08, Math.min(1, (level + 60) / 60));
+    return Math.max(0.04, Math.min(1, (level + 58) / 48));
   }
 
-  return Math.max(0.08, Math.min(1, level));
+  return Math.max(0.04, Math.min(1, level));
 }
 
-export default function AudioWaveform({ isRecording, level = null }) {
+export default function AudioWaveform({ isRecording, level = null, levels = null }) {
   const phase = useRef(new Animated.Value(0)).current;
   const normalizedLevel = normalizeLevel(level);
+  const normalizedLevels = Array.isArray(levels)
+    ? levels.map((item) => normalizeLevel(item) ?? 0.04)
+    : null;
+  const hasRealLevels = normalizedLevels?.length > 0 || normalizedLevel !== null;
 
   useEffect(() => {
-    if (!isRecording) {
+    if (!isRecording || hasRealLevels) {
       phase.stopAnimation();
       phase.setValue(0);
       return undefined;
@@ -37,7 +41,7 @@ export default function AudioWaveform({ isRecording, level = null }) {
     loop.start();
 
     return () => loop.stop();
-  }, [isRecording, phase]);
+  }, [hasRealLevels, isRecording, phase]);
 
   const bars = useMemo(
     () =>
@@ -53,6 +57,8 @@ export default function AudioWaveform({ isRecording, level = null }) {
     <View style={styles.wrap}>
       <View style={styles.rail}>
         {bars.map((bar) => {
+          const realLevel = normalizedLevels?.[bar.id % normalizedLevels.length] ?? normalizedLevel;
+          const realHeight = realLevel === null ? null : 7 + realLevel * 58;
           const animatedHeight = phase.interpolate({
             inputRange: [0, 0.5, 1],
             outputRange: [
@@ -66,10 +72,14 @@ export default function AudioWaveform({ isRecording, level = null }) {
             <Animated.View
               key={bar.id}
               style={[
-                styles.bar,
-                {
-                  opacity: isRecording ? 0.34 + (normalizedLevel ?? 0.28) * 0.38 : 0.18,
-                  height: isRecording ? animatedHeight : Math.max(6, bar.base * 0.45),
+              styles.bar,
+              {
+                  opacity: isRecording
+                    ? 0.22 + (realLevel ?? normalizedLevel ?? 0.18) * 0.5
+                    : 0.18,
+                  height: isRecording
+                    ? realHeight ?? animatedHeight
+                    : Math.max(6, bar.base * 0.45),
                 },
               ]}
             />

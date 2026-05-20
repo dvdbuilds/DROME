@@ -17,6 +17,7 @@ function friendlyReason(error) {
 
 function normalizeBrainDumpTask(task, index) {
   const importance = task.importance ?? 'a_lot';
+  const dueDate = dueDateFromHint(task.due_date_hint);
   return {
     id: `ai-draft-${Date.now()}-${index}`,
     selected: true,
@@ -26,11 +27,31 @@ function normalizeBrainDumpTask(task, index) {
     difficulty: importance === 'critical' ? '5' : importance === 'a_lot' ? '3' : '1',
     estimated_minutes: task.estimated_minutes ?? null,
     preferred_time: task.preferred_time ?? 'anytime',
-    due_date: null,
+    due_date: dueDate,
     due_time: null,
     due_date_hint: task.due_date_hint ?? null,
     confidence: task.confidence ?? null,
   };
+}
+
+function dueDateFromHint(hint) {
+  const normalized = String(hint ?? '').toLowerCase();
+  if (!normalized) return null;
+
+  const date = new Date();
+  if (normalized.includes('tomorrow')) {
+    date.setDate(date.getDate() + 1);
+  } else if (normalized.includes('this week')) {
+    date.setDate(date.getDate() + 7);
+  } else if (!normalized.includes('today')) {
+    const iso = normalized.match(/\d{4}-\d{2}-\d{2}/)?.[0];
+    if (!iso) return null;
+    const parsed = new Date(`${iso}T23:59:59`);
+    return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+  }
+
+  date.setHours(23, 59, 59, 999);
+  return date.toISOString();
 }
 
 export async function analyzeBrainDumpWithClaude(text, options = {}) {

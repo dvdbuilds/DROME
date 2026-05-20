@@ -1,21 +1,37 @@
 import { Feather } from '@expo/vector-icons';
+import DateTimePicker from '@react-native-community/datetimepicker';
 import { useFocusEffect } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/utils/AuthContext';
 import { trackTaskCompleted } from '@/utils/analytics';
+import {
+  formatDateInput,
+  formatTimeInput,
+  getTodayDateString,
+  getTomorrowDateString,
+  isPastDate,
+  isPastDateTime,
+  isValidDateString,
+  isValidTimeString,
+  normalizeTaskDueDate,
+  parseTimeInput,
+} from '@/utils/dateTime';
 import {
   deleteTask as deleteTaskLocalFirst,
   getActiveQueue,
@@ -51,15 +67,41 @@ const ESTIMATES = [
   { label: '1 hour', value: 60 },
 ];
 const TIME_OPTIONS = ['anytime', 'morning', 'afternoon', 'evening', 'night'];
+const DATE_OPTIONS = [
+  { label: 'No date', value: 'none' },
+  { label: 'Today', value: 'today' },
+  { label: 'Tomorrow', value: 'tomorrow' },
+];
+
+function dateValue(option) {
+  if (option === 'none') return null;
+  if (option === 'today') return getTodayDateString();
+  if (option === 'tomorrow') return getTomorrowDateString();
+  return null;
+}
+
+function dateOptionForTask(task) {
+  if (!task?.due_date) return 'none';
+  const formatted = formatDateInput(task.due_date);
+  if (formatted === getTodayDateString()) return 'today';
+  if (formatted === getTomorrowDateString()) return 'tomorrow';
+  return 'custom';
+}
 
 export default function TasksScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { height: screenHeight } = useWindowDimensions();
   const { user } = useAuth();
 
   const [tasks, setTasks] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [message, setMessage] = useState(null);
+  const [datePickerTaskId, setDatePickerTaskId] = useState(null);
+  const [timePickerTaskId, setTimePickerTaskId] = useState(null);
+  const [dateDraft, setDateDraft] = useState('');
+  const [timeDraft, setTimeDraft] = useState('');
+  const [pickerError, setPickerError] = useState(null);
 
   const fetchTasks = useCallback(async () => {
     if (!user?.id) {
@@ -92,8 +134,11 @@ export default function TasksScreen() {
 
   async function updateTask(taskId, patch) {
     try {
+      updateLocalTask(taskId, patch);
       await updateTaskLocalFirst(taskId, user.id, patch);
-      await fetchTasks();
+      if (patch.status === 'completed' || patch.status === 'archived') {
+        setTasks((items) => items.filter((task) => task.id !== taskId));
+      }
     } catch (error) {
       if (__DEV__) {
         console.warn('[tasks] update failed:', error.message ?? error);
@@ -123,6 +168,34 @@ export default function TasksScreen() {
     });
   }
 
+  const datePickerTask = tasks.find((task) => task.id === datePickerTaskId) ?? null;
+  const timePickerTask = tasks.find((task) => task.id === timePickerTaskId) ?? null;
+
+  function openTaskDatePicker(task) {
+    setDateDraft(formatDateInput(task?.due_date) || getTodayDateString());
+    setPickerError(null);
+    setDatePickerTaskId(task.id);
+  }
+
+  function openTaskTimePicker(task) {
+    setTimeDraft(parseTimeInput(task?.due_time) || '09:00');
+    setPickerError(null);
+    setTimePickerTaskId(task.id);
+  }
+
+  function dateDraftAsDate() {
+    const safe = isValidDateString(dateDraft) ? dateDraft : getTodayDateString();
+    return new Date(`${safe}T12:00:00`);
+  }
+
+  function timeDraftAsDate() {
+    const safe = isValidTimeString(timeDraft) ? timeDraft : '09:00';
+    const [hour, minute] = safe.split(':').map(Number);
+    const date = new Date();
+    date.setHours(hour, minute, 0, 0);
+    return date;
+  }
+
   const stylesThemed = useMemo(
     () =>
       StyleSheet.create({
@@ -134,7 +207,7 @@ export default function TasksScreen() {
         scroll: {
           flexGrow: 1,
           paddingHorizontal: 18,
-          paddingBottom: Math.max(insets.bottom, 16) + 24,
+          paddingBottom: Math.max(insets.bottom, 16) + 180,
         },
         header: {
           height: 52,
@@ -276,16 +349,54 @@ export default function TasksScreen() {
           color: UI.muted,
           marginBottom: 10,
         },
+        modalBackdrop: {
+          flex: 1,
+          justifyContent: 'flex-end',
+          paddingBottom: Math.max(insets.bottom, 12),
+          backgroundColor: 'rgba(0, 0, 0, 0.56)',
+        },
+        modalKeyboard: {
+          width: '100%',
+        },
+        modalSheet: {
+          maxHeight: Math.max(360, screenHeight - insets.top - Math.max(insets.bottom, 16) - 44),
+          padding: 18,
+          paddingBottom: 18,
+          borderTopLeftRadius: 24,
+          borderTopRightRadius: 24,
+          backgroundColor: 'rgba(18, 23, 33, 0.97)',
+          borderWidth: 1,
+          borderColor: UI.border,
+        },
+        modalContent: {
+          paddingBottom: 4,
+        },
+        modalTitle: {
+          fontFamily: TYPE.medium,
+          fontSize: 16,
+          fontWeight: '700',
+          color: UI.text,
+          marginBottom: 12,
+        },
+        modalGrid: {
+          flexDirection: 'row',
+          flexWrap: 'wrap',
+          gap: 8,
+          marginBottom: 12,
+        },
       }),
-    [insets],
+    [insets, screenHeight],
   );
 
   return (
-    <ScrollView
+    <KeyboardAvoidingView
       style={stylesThemed.root}
-      contentContainerStyle={stylesThemed.scroll}
-      keyboardShouldPersistTaps="handled"
-      showsVerticalScrollIndicator={false}>
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <ScrollView
+        contentContainerStyle={stylesThemed.scroll}
+        keyboardShouldPersistTaps="always"
+        keyboardDismissMode="interactive"
+        showsVerticalScrollIndicator={false}>
       <View style={stylesThemed.header}>
         <Pressable style={stylesThemed.back} hitSlop={12} onPress={() => router.back()}>
           <Feather name="arrow-left" size={18} color={UI.text} />
@@ -405,6 +516,56 @@ export default function TasksScreen() {
             </View>
 
             <View style={stylesThemed.row}>
+              {DATE_OPTIONS.map((option) => {
+                const active = dateOptionForTask(task) === option.value;
+                return (
+                  <Pressable
+                    key={option.value}
+                    style={[stylesThemed.pill, active && stylesThemed.pillActive]}
+                    onPress={() =>
+                      updateTask(
+                        task.id,
+                        option.value === 'none'
+                          ? { due_date: null, due_time: null }
+                          : { due_date: dateValue(option.value) },
+                      )
+                    }>
+                    <Text style={[stylesThemed.pillText, active && stylesThemed.pillTextActive]}>
+                      {option.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+              <TextInput
+                value={formatDateInput(task.due_date)}
+                onChangeText={(value) =>
+                  updateLocalTask(task.id, {
+                    due_date: value.replace(/[^0-9-]/g, '').slice(0, 10),
+                  })
+                }
+                onEndEditing={() =>
+                  {
+                    const value = String(task.due_date ?? '');
+                    if (!value) {
+                      updateTask(task.id, { due_date: null });
+                    } else if (!isValidDateString(value)) {
+                      setMessage('Use YYYY-MM-DD.');
+                    } else if (isPastDate(value)) {
+                      setMessage('Pick today or a future date.');
+                    } else {
+                      updateTask(task.id, { due_date: normalizeTaskDueDate(value) });
+                    }
+                  }
+                }
+                onFocus={() => openTaskDatePicker(task)}
+                keyboardType="numbers-and-punctuation"
+                style={[stylesThemed.input, { flexBasis: 118, flexGrow: 0 }]}
+                placeholder="YYYY-MM-DD"
+                placeholderTextColor={UI.faint}
+              />
+            </View>
+
+            <View style={stylesThemed.row}>
               {TIME_OPTIONS.map((time) => {
                 const active = (task.preferred_time ?? 'anytime') === time;
                 return (
@@ -422,16 +583,24 @@ export default function TasksScreen() {
                 value={task.due_time ?? ''}
                 onChangeText={(value) =>
                   updateLocalTask(task.id, {
-                    due_time: value.replace(/[^0-9:]/g, '').slice(0, 5),
-                    preferred_time: 'exact',
+                    due_time: formatTimeInput(value),
                   })
                 }
                 onEndEditing={() =>
-                  updateTask(task.id, {
-                    due_time: task.due_time || null,
-                    preferred_time: task.due_time ? 'exact' : 'anytime',
-                  })
+                  {
+                    const value = String(task.due_time ?? '');
+                    if (!value) {
+                      updateTask(task.id, { due_time: null });
+                    } else if (!isValidTimeString(value)) {
+                      setMessage('Use HH:MM.');
+                    } else if (task.due_date && isPastDateTime(task.due_date, value)) {
+                      setMessage('Pick a future time.');
+                    } else {
+                      updateTask(task.id, { due_time: parseTimeInput(value) });
+                    }
+                  }
                 }
+                onFocus={() => openTaskTimePicker(task)}
                 keyboardType="numbers-and-punctuation"
                 style={[stylesThemed.input, { flexBasis: 96, flexGrow: 0 }]}
                 placeholder="HH:MM"
@@ -480,6 +649,141 @@ export default function TasksScreen() {
           </View>
         ))
       )}
-    </ScrollView>
+      </ScrollView>
+      <Modal
+        animationType="slide"
+        transparent
+        visible={Boolean(datePickerTask)}
+        onRequestClose={() => setDatePickerTaskId(null)}>
+        <Pressable style={stylesThemed.modalBackdrop} onPress={() => setDatePickerTaskId(null)}>
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            style={stylesThemed.modalKeyboard}
+            pointerEvents="box-none">
+            <Pressable style={stylesThemed.modalSheet} onPress={(event) => event.stopPropagation()}>
+              <ScrollView
+                contentContainerStyle={stylesThemed.modalContent}
+                keyboardShouldPersistTaps="always"
+                showsVerticalScrollIndicator={false}>
+                <Text style={stylesThemed.modalTitle}>Pick a date</Text>
+                <DateTimePicker
+                  value={dateDraftAsDate()}
+                  mode="date"
+                  display={Platform.OS === 'ios' ? 'inline' : 'calendar'}
+                  minimumDate={new Date(`${getTodayDateString()}T00:00:00`)}
+                  themeVariant="dark"
+                  onChange={(event, selectedDate) => {
+                    if (event.type === 'dismissed') return;
+                    if (selectedDate) setDateDraft(formatDateInput(selectedDate));
+                  }}
+                />
+                {pickerError ? <Text style={stylesThemed.message}>{pickerError}</Text> : null}
+                <TextInput
+                  value={dateDraft}
+                  onChangeText={(value) =>
+                    {
+                      setDateDraft(value.replace(/[^0-9-]/g, '').slice(0, 10));
+                      setPickerError(null);
+                    }
+                  }
+                  keyboardType="numbers-and-punctuation"
+                  style={stylesThemed.input}
+                  placeholder="YYYY-MM-DD"
+                  placeholderTextColor={UI.faint}
+                />
+                <Pressable
+                  style={[stylesThemed.action, stylesThemed.actionPrimary, { marginTop: 12 }]}
+                  onPress={() => {
+                    const value = String(dateDraft ?? '');
+                    if (!isValidDateString(value)) {
+                      setPickerError('Use YYYY-MM-DD.');
+                      return;
+                    }
+                    if (isPastDate(value)) {
+                      setPickerError('Pick today or a future date.');
+                      return;
+                    }
+                    updateTask(datePickerTask.id, { due_date: normalizeTaskDueDate(value) });
+                    setDatePickerTaskId(null);
+                  }}>
+                  <Text style={stylesThemed.actionText}>Use date</Text>
+                </Pressable>
+              </ScrollView>
+            </Pressable>
+          </KeyboardAvoidingView>
+        </Pressable>
+      </Modal>
+      <Modal
+        animationType="slide"
+        transparent
+        visible={Boolean(timePickerTask)}
+        onRequestClose={() => setTimePickerTaskId(null)}>
+        <Pressable style={stylesThemed.modalBackdrop} onPress={() => setTimePickerTaskId(null)}>
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            style={stylesThemed.modalKeyboard}
+            pointerEvents="box-none">
+            <Pressable style={stylesThemed.modalSheet} onPress={(event) => event.stopPropagation()}>
+              <ScrollView
+                contentContainerStyle={stylesThemed.modalContent}
+                keyboardShouldPersistTaps="always"
+                showsVerticalScrollIndicator={false}>
+                <Text style={stylesThemed.modalTitle}>Pick a time</Text>
+                <DateTimePicker
+                  value={timeDraftAsDate()}
+                  mode="time"
+                  display={Platform.OS === 'ios' ? 'spinner' : 'default'}
+                  is24Hour
+                  themeVariant="dark"
+                  onChange={(event, selectedDate) => {
+                    if (event.type === 'dismissed') return;
+                    if (selectedDate) {
+                      setTimeDraft(`${String(selectedDate.getHours()).padStart(2, '0')}:${String(
+                        selectedDate.getMinutes(),
+                      ).padStart(2, '0')}`);
+                    }
+                  }}
+                />
+                {pickerError ? <Text style={stylesThemed.message}>{pickerError}</Text> : null}
+                <TextInput
+                  value={timeDraft}
+                  onChangeText={(value) =>
+                    {
+                      setTimeDraft(formatTimeInput(value));
+                      setPickerError(null);
+                    }
+                  }
+                  keyboardType="numbers-and-punctuation"
+                  style={stylesThemed.input}
+                  placeholder="HH:MM"
+                  placeholderTextColor={UI.faint}
+                />
+                <Pressable
+                  style={[stylesThemed.action, stylesThemed.actionPrimary, { marginTop: 12 }]}
+                  onPress={() => {
+                    const value = String(timeDraft ?? '');
+                    if (!isValidTimeString(value)) {
+                      setPickerError('Use HH:MM.');
+                      return;
+                    }
+                    if (!timePickerTask?.due_date) {
+                      setPickerError('Pick a date before exact time.');
+                      return;
+                    }
+                    if (timePickerTask?.due_date && isPastDateTime(timePickerTask.due_date, value)) {
+                      setPickerError('Pick a future time.');
+                      return;
+                    }
+                    updateTask(timePickerTask.id, { due_time: parseTimeInput(value) });
+                    setTimePickerTaskId(null);
+                  }}>
+                  <Text style={stylesThemed.actionText}>Use time</Text>
+                </Pressable>
+              </ScrollView>
+            </Pressable>
+          </KeyboardAvoidingView>
+        </Pressable>
+      </Modal>
+    </KeyboardAvoidingView>
   );
 }

@@ -20,6 +20,7 @@ import {
   updateRhythm,
 } from './rhythmManager';
 import { getDurationFitScore, getEstimatedMinutes } from './duration';
+import { formatDateInput } from './dateTime';
 
 const IMPORTANCE_WEIGHTS = {
   kinda: 1,
@@ -76,6 +77,88 @@ function difficultyFromRhythm(rhythm) {
     return '3';
   }
   return '2';
+}
+
+function minutesSinceStartOfDay(date) {
+  return date.getHours() * 60 + date.getMinutes();
+}
+
+function parseDueDateTime(task) {
+  if (!task?.due_date) return null;
+  const formatted = formatDateInput(task.due_date);
+  const due = formatted ? new Date(`${formatted}T23:59:59`) : new Date(task.due_date);
+  if (Number.isNaN(due.getTime())) return null;
+
+  if (task.due_time && /^\d{1,2}:\d{2}/.test(String(task.due_time))) {
+    const [hour, minute] = String(task.due_time).split(':').map(Number);
+    if (Number.isFinite(hour) && Number.isFinite(minute)) {
+      due.setHours(hour, minute, 0, 0);
+    }
+  }
+
+  return due;
+}
+
+function getPreferredTimeWindow(preferredTime) {
+  switch (preferredTime) {
+    case 'morning':
+      return [5 * 60, 12 * 60];
+    case 'afternoon':
+      return [12 * 60, 17 * 60];
+    case 'evening':
+      return [17 * 60, 21 * 60];
+    case 'night':
+      return [21 * 60, 29 * 60];
+    default:
+      return null;
+  }
+}
+
+function getTaskTimingScore(task, now = new Date()) {
+  if (task?.type === 'rhythm_instance') {
+    return 0;
+  }
+
+  let score = 0;
+  const due = parseDueDateTime(task);
+  if (due) {
+    const msUntil = due.getTime() - now.getTime();
+    const daysUntil = msUntil / (24 * 60 * 60 * 1000);
+    const sameDay = due.toDateString() === now.toDateString();
+
+    if (msUntil < 0) {
+      score += 2.4;
+    } else if (sameDay) {
+      score += task.due_time ? 1.8 : 1.35;
+    } else if (daysUntil <= 1.25) {
+      score += 0.85;
+    } else if (daysUntil <= 3) {
+      score += 0.35;
+    } else if (daysUntil > 7) {
+      score -= 0.25;
+    }
+
+    if (task.due_time && msUntil >= 0 && msUntil <= 90 * 60 * 1000) {
+      score += 0.75;
+    }
+  }
+
+  const window = getPreferredTimeWindow(task?.preferred_time);
+  if (window) {
+    let currentMinutes = minutesSinceStartOfDay(now);
+    const [start, end] = window;
+    if (end > 24 * 60 && currentMinutes < 5 * 60) {
+      currentMinutes += 24 * 60;
+    }
+
+    if (currentMinutes >= start && currentMinutes < end) {
+      score += 0.35;
+    } else {
+      score -= 0.08;
+    }
+  }
+
+  return score;
 }
 
 export function createRhythmInstance(rhythm) {
@@ -250,6 +333,7 @@ function scoreTask(task, userProfile, session) {
     momentum: session?.momentum,
     consecutiveSkips: session?.consecutiveSkips,
   }).score;
+  score += getTaskTimingScore(task);
 
   if ((task.skip_count ?? 0) >= 2) {
     score *= 0.7;

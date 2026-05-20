@@ -1,9 +1,11 @@
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
+import DateTimePicker from '@react-native-community/datetimepicker';
 import { useRouter } from 'expo-router';
 import { useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -16,6 +18,19 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/utils/AuthContext';
 import { trackTaskCreated } from '@/utils/analytics';
+import {
+  formatDateInput,
+  formatDisplayDate,
+  formatTimeInput,
+  getTodayDateString,
+  getTomorrowDateString,
+  isPastDate,
+  isPastDateTime,
+  isValidDateString,
+  isValidTimeString,
+  normalizeTaskDueDate,
+  parseTimeInput,
+} from '@/utils/dateTime';
 import { createTasks } from '@/utils/taskManager';
 
 const UI = {
@@ -66,6 +81,12 @@ const TIME_OPTIONS = [
   { label: 'Night', value: 'night' },
   { label: 'Exact time', value: 'exact' },
 ];
+const SCHEDULE_OPTIONS = [
+  { label: 'No date', value: 'none' },
+  { label: 'Today', value: 'today' },
+  { label: 'Tomorrow', value: 'tomorrow' },
+  { label: 'Custom', value: 'custom' },
+];
 
 function estimateToMinutes(estimate, customEstimate) {
   if (!estimate) {
@@ -83,10 +104,35 @@ function createDraftId() {
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-function todayDueDate() {
-  const date = new Date();
-  date.setHours(23, 59, 59, 999);
-  return date.toISOString();
+function dueDateForSchedule(schedule, customDate) {
+  if (schedule === 'none') return null;
+  if (schedule === 'today') return getTodayDateString();
+  if (schedule === 'tomorrow') return getTomorrowDateString();
+  if (schedule === 'custom') return normalizeTaskDueDate(customDate);
+  return null;
+}
+
+function scheduleLabel(value, customDate) {
+  if (value === 'custom') return formatDisplayDate(customDate) ?? 'Custom date';
+  return SCHEDULE_OPTIONS.find((item) => item.value === value)?.label ?? 'No date';
+}
+
+function validateSchedule({ schedule, customDate, preferredTime, dueTime }) {
+  const dueDate = dueDateForSchedule(schedule, customDate);
+  if (schedule === 'custom') {
+    if (!isValidDateString(customDate)) return { ok: false, message: 'Use YYYY-MM-DD.' };
+    if (isPastDate(customDate)) return { ok: false, message: 'Pick today or a future date.' };
+  }
+
+  if (preferredTime === 'exact') {
+    if (!dueDate) return { ok: false, message: 'Pick a date before exact time.' };
+    if (!isValidTimeString(dueTime)) return { ok: false, message: 'Use HH:MM.' };
+    if (dueDate && isPastDateTime(dueDate, dueTime)) {
+      return { ok: false, message: 'Pick a future time.' };
+    }
+  }
+
+  return { ok: true, dueDate };
 }
 
 export default function TaskInputScreen() {
@@ -102,7 +148,13 @@ export default function TaskInputScreen() {
   const [customEstimate, setCustomEstimate] = useState('');
   const [preferredTime, setPreferredTime] = useState('anytime');
   const [dueTime, setDueTime] = useState('');
-  const [schedule] = useState('Today');
+  const [schedule, setSchedule] = useState('none');
+  const [customDate, setCustomDate] = useState('');
+  const [showDatePicker, setShowDatePicker] = useState(false);
+  const [showTimePicker, setShowTimePicker] = useState(false);
+  const [dateDraft, setDateDraft] = useState('');
+  const [timeDraft, setTimeDraft] = useState('');
+  const [pickerError, setPickerError] = useState(null);
   const [drafts, setDrafts] = useState([]);
   const [isSaving, setIsSaving] = useState(false);
   const [message, setMessage] = useState(null);
@@ -120,7 +172,34 @@ export default function TaskInputScreen() {
     setCustomEstimate('');
     setPreferredTime('anytime');
     setDueTime('');
+    setSchedule('none');
+    setCustomDate('');
     inputRef.current?.focus();
+  }
+
+  function openDatePicker() {
+    setDateDraft(customDate || getTodayDateString());
+    setPickerError(null);
+    setShowDatePicker(true);
+  }
+
+  function openTimePicker() {
+    setTimeDraft(dueTime || '09:00');
+    setPickerError(null);
+    setShowTimePicker(true);
+  }
+
+  function dateDraftAsDate() {
+    const safe = isValidDateString(dateDraft) ? dateDraft : getTodayDateString();
+    return new Date(`${safe}T12:00:00`);
+  }
+
+  function timeDraftAsDate() {
+    const safe = isValidTimeString(timeDraft) ? timeDraft : '09:00';
+    const [hour, minute] = safe.split(':').map(Number);
+    const date = new Date();
+    date.setHours(hour, minute, 0, 0);
+    return date;
   }
 
   function onAddDraft() {
@@ -129,6 +208,12 @@ export default function TaskInputScreen() {
     if (!taskTitle) {
       setMessage('Add a task title first.');
       inputRef.current?.focus();
+      return;
+    }
+
+    const scheduleValidation = validateSchedule({ schedule, customDate, preferredTime, dueTime });
+    if (!scheduleValidation.ok) {
+      setMessage(scheduleValidation.message);
       return;
     }
 
@@ -143,9 +228,11 @@ export default function TaskInputScreen() {
         difficulty: priorityMeta.difficulty,
         estimate,
         estimated_minutes: estimateToMinutes(estimate, customEstimate),
-        preferred_time: preferredTime || 'anytime',
-        due_time: preferredTime === 'exact' && dueTime.trim() ? dueTime.trim() : null,
+        preferred_time: preferredTime === 'exact' ? 'anytime' : preferredTime || 'anytime',
+        due_time: preferredTime === 'exact' ? parseTimeInput(dueTime) : null,
+        due_date: scheduleValidation.dueDate,
         schedule,
+        customDate,
       },
     ]);
     resetForm();
@@ -204,9 +291,9 @@ export default function TaskInputScreen() {
       estimated_minutes: draft.estimated_minutes ?? null,
       preferred_time: draft.preferred_time ?? 'anytime',
       due_time: draft.due_time ?? null,
+      due_date: draft.due_date ?? null,
       source: 'manual_input',
       status: 'active',
-      due_date: draft.schedule === 'Today' ? todayDueDate() : null,
       is_actionable: true,
     }));
 
@@ -384,33 +471,11 @@ export default function TaskInputScreen() {
           borderWidth: 1,
           borderColor: UI.border,
         },
-        scheduleRow: {
-          minHeight: 48,
-          borderRadius: 14,
-          paddingHorizontal: 14,
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          marginBottom: 12,
-          backgroundColor: UI.panel,
-          borderWidth: 1,
-          borderColor: UI.border,
-        },
         rowLabel: {
           fontFamily: TYPE.medium,
           fontSize: 10,
           fontWeight: '600',
           color: UI.text,
-        },
-        rowValueWrap: {
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 5,
-        },
-        rowValue: {
-          fontFamily: TYPE.sans,
-          fontSize: 10,
-          color: UI.muted,
         },
         brainDumpLink: {
           alignSelf: 'flex-end',
@@ -427,6 +492,62 @@ export default function TaskInputScreen() {
           shadowOpacity: 0.32,
           shadowRadius: 18,
           shadowOffset: { width: 0, height: 0 },
+        },
+        modalBackdrop: {
+          flex: 1,
+          justifyContent: 'flex-end',
+          backgroundColor: 'rgba(0, 0, 0, 0.56)',
+        },
+        modalSheet: {
+          padding: 18,
+          paddingBottom: Math.max(insets.bottom, 16) + 18,
+          borderTopLeftRadius: 24,
+          borderTopRightRadius: 24,
+          backgroundColor: 'rgba(18, 23, 33, 0.97)',
+          borderWidth: 1,
+          borderColor: UI.border,
+        },
+        modalTitle: {
+          fontFamily: TYPE.medium,
+          fontSize: 16,
+          fontWeight: '700',
+          color: UI.text,
+          marginBottom: 12,
+        },
+        modalGrid: {
+          flexDirection: 'row',
+          flexWrap: 'wrap',
+          gap: 8,
+          marginBottom: 12,
+        },
+        premiumActions: {
+          flexDirection: 'row',
+          gap: 10,
+          marginTop: 12,
+        },
+        modalOption: {
+          minWidth: '30%',
+          minHeight: 40,
+          borderRadius: 12,
+          paddingHorizontal: 10,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: 'rgba(255, 255, 255, 0.045)',
+          borderWidth: 1,
+          borderColor: UI.border,
+        },
+        modalOptionActive: {
+          backgroundColor: 'rgba(78, 139, 255, 0.28)',
+          borderColor: UI.borderBlue,
+        },
+        modalOptionText: {
+          fontFamily: TYPE.sans,
+          fontSize: 11,
+          color: UI.muted,
+        },
+        modalOptionTextActive: {
+          color: UI.text,
+          fontWeight: '600',
         },
         draftHeader: {
           flexDirection: 'row',
@@ -650,7 +771,14 @@ export default function TaskInputScreen() {
                 <Pressable
                   key={item.value}
                   style={[stylesThemed.segment, active && stylesThemed.segmentActive]}
-                  onPress={() => setPreferredTime(item.value)}>
+                  onPress={() => {
+                    setPreferredTime(item.value);
+                    if (item.value === 'exact') {
+                      openTimePicker();
+                    } else {
+                      setDueTime('');
+                    }
+                  }}>
                   <Text style={[stylesThemed.segmentText, active && stylesThemed.segmentTextActive]}>
                     {item.label}
                   </Text>
@@ -661,7 +789,8 @@ export default function TaskInputScreen() {
           {preferredTime === 'exact' ? (
             <TextInput
               value={dueTime}
-              onChangeText={(value) => setDueTime(value.replace(/[^0-9:]/g, '').slice(0, 5))}
+              onFocus={openTimePicker}
+              onChangeText={(value) => setDueTime(formatTimeInput(value))}
               keyboardType="numbers-and-punctuation"
               style={stylesThemed.compactInput}
               placeholder="HH:MM"
@@ -670,13 +799,49 @@ export default function TaskInputScreen() {
           ) : null}
         </View>
 
-        <Pressable style={stylesThemed.scheduleRow}>
-          <Text style={stylesThemed.rowLabel}>Add to schedule</Text>
-          <View style={stylesThemed.rowValueWrap}>
-            <Text style={stylesThemed.rowValue}>{schedule}</Text>
-            <Feather name="chevron-right" size={14} color={UI.muted} />
+        <View style={stylesThemed.glassPanel}>
+          <View style={stylesThemed.panelHeader}>
+            <Text style={stylesThemed.panelLabel}>Add to schedule</Text>
+            <Text style={stylesThemed.optional}>Optional</Text>
           </View>
-        </Pressable>
+          <View style={stylesThemed.segmentRow}>
+            {SCHEDULE_OPTIONS.map((item) => {
+              const active = schedule === item.value;
+              return (
+                <Pressable
+                  key={item.value}
+                  style={[stylesThemed.segment, active && stylesThemed.segmentActive]}
+                  onPress={() => {
+                    setSchedule(item.value);
+                    if (item.value === 'none') {
+                      setDueTime('');
+                      if (preferredTime === 'exact') {
+                        setPreferredTime('anytime');
+                      }
+                    }
+                    if (item.value === 'custom') {
+                      openDatePicker();
+                    }
+                  }}>
+                  <Text style={[stylesThemed.segmentText, active && stylesThemed.segmentTextActive]}>
+                    {item.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          {schedule === 'custom' ? (
+            <TextInput
+              value={customDate}
+              onFocus={openDatePicker}
+              onChangeText={(value) => setCustomDate(formatDateInput(value) || value.replace(/[^0-9-]/g, '').slice(0, 10))}
+              keyboardType="numbers-and-punctuation"
+              style={stylesThemed.compactInput}
+              placeholder="YYYY-MM-DD"
+              placeholderTextColor={UI.faint}
+            />
+          ) : null}
+        </View>
 
         <Pressable
           accessibilityLabel="Brain dump instead"
@@ -742,7 +907,7 @@ export default function TaskInputScreen() {
                     draft.priority,
                     draft.estimated_minutes ? `${draft.estimated_minutes} min` : null,
                     draft.due_time ?? draft.preferred_time,
-                    draft.schedule,
+                    scheduleLabel(draft.schedule, draft.customDate),
                   ].filter(Boolean).map((item) => (
                     <View key={item} style={stylesThemed.draftPill}>
                       <Text style={stylesThemed.draftPillText}>{item}</Text>
@@ -772,6 +937,121 @@ export default function TaskInputScreen() {
           </>
         ) : null}
       </ScrollView>
+      <Modal
+        animationType="slide"
+        transparent
+        visible={showDatePicker}
+        onRequestClose={() => setShowDatePicker(false)}>
+        <Pressable style={stylesThemed.modalBackdrop} onPress={() => setShowDatePicker(false)}>
+          <Pressable style={stylesThemed.modalSheet} onPress={(event) => event.stopPropagation()}>
+            <Text style={stylesThemed.modalTitle}>Pick a date</Text>
+            <DateTimePicker
+              value={dateDraftAsDate()}
+              mode="date"
+              display={Platform.OS === 'ios' ? 'inline' : 'calendar'}
+              minimumDate={new Date(`${getTodayDateString()}T00:00:00`)}
+              themeVariant="dark"
+              onChange={(event, selectedDate) => {
+                if (event.type === 'dismissed') return;
+                if (selectedDate) setDateDraft(formatDateInput(selectedDate));
+              }}
+            />
+            {pickerError ? <Text style={stylesThemed.message}>{pickerError}</Text> : null}
+            <TextInput
+              value={dateDraft}
+              onChangeText={(value) => {
+                setDateDraft(value.replace(/[^0-9-]/g, '').slice(0, 10));
+                setPickerError(null);
+              }}
+              keyboardType="numbers-and-punctuation"
+              style={stylesThemed.compactInput}
+              placeholder="YYYY-MM-DD"
+              placeholderTextColor={UI.faint}
+            />
+            <Pressable
+              style={[stylesThemed.cta, { marginTop: 14 }]}
+              onPress={() => {
+                const validation = validateSchedule({
+                  schedule: 'custom',
+                  customDate: dateDraft,
+                  preferredTime,
+                  dueTime,
+                });
+                if (!validation.ok) {
+                  setPickerError(validation.message);
+                  return;
+                }
+                setCustomDate(dateDraft);
+                setSchedule('custom');
+                setMessage(null);
+                setPickerError(null);
+                setShowDatePicker(false);
+              }}>
+              <Text style={stylesThemed.ctaText}>Use date</Text>
+            </Pressable>
+          </Pressable>
+        </Pressable>
+      </Modal>
+      <Modal
+        animationType="slide"
+        transparent
+        visible={showTimePicker}
+        onRequestClose={() => setShowTimePicker(false)}>
+        <Pressable style={stylesThemed.modalBackdrop} onPress={() => setShowTimePicker(false)}>
+          <Pressable style={stylesThemed.modalSheet} onPress={(event) => event.stopPropagation()}>
+            <Text style={stylesThemed.modalTitle}>Pick a time</Text>
+            <DateTimePicker
+              value={timeDraftAsDate()}
+              mode="time"
+              display={Platform.OS === 'ios' ? 'spinner' : 'default'}
+              is24Hour
+              themeVariant="dark"
+              onChange={(event, selectedDate) => {
+                if (event.type === 'dismissed') return;
+                if (selectedDate) {
+                  const next = `${String(selectedDate.getHours()).padStart(2, '0')}:${String(
+                    selectedDate.getMinutes(),
+                  ).padStart(2, '0')}`;
+                  setTimeDraft(next);
+                }
+              }}
+            />
+            {pickerError ? <Text style={stylesThemed.message}>{pickerError}</Text> : null}
+            <TextInput
+              value={timeDraft}
+              onChangeText={(value) => {
+                setTimeDraft(formatTimeInput(value));
+                setPickerError(null);
+              }}
+              keyboardType="numbers-and-punctuation"
+              style={stylesThemed.compactInput}
+              placeholder="HH:MM"
+              placeholderTextColor={UI.faint}
+            />
+            <Pressable
+              style={[stylesThemed.cta, { marginTop: 14 }]}
+              onPress={() => {
+                const validation = validateSchedule({
+                  schedule,
+                  customDate,
+                  preferredTime: 'exact',
+                  dueTime: timeDraft,
+                });
+                if (!validation.ok) {
+                  setPickerError(validation.message);
+                  return;
+                }
+                setPreferredTime('exact');
+                setDueTime(timeDraft);
+                setMessage(null);
+                setPickerError(null);
+                setShowTimePicker(false);
+              }}>
+              <Text style={stylesThemed.ctaText}>Use time</Text>
+            </Pressable>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }

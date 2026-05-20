@@ -49,6 +49,20 @@ const RECORDING_OPTIONS = {
   isMeteringEnabled: true,
 };
 
+const WAVEFORM_BAR_COUNT = 18;
+
+function normalizeMetering(metering) {
+  if (typeof metering !== 'number' || Number.isNaN(metering)) {
+    return null;
+  }
+
+  if (metering <= 0 && metering >= -160) {
+    return Math.max(0.04, Math.min(1, (metering + 58) / 48));
+  }
+
+  return Math.max(0.04, Math.min(1, metering));
+}
+
 export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
   const recorder = useAudioRecorder(RECORDING_OPTIONS);
   const recorderState = useAudioRecorderState(recorder, 180);
@@ -57,11 +71,15 @@ export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
   const [audioUri, setAudioUri] = useState(null);
   const [transcript, setTranscript] = useState('');
   const [statusMessage, setStatusMessage] = useState(null);
+  const [waveformLevels, setWaveformLevels] = useState(() => Array(WAVEFORM_BAR_COUNT).fill(0.04));
+  const [meteringUnavailable, setMeteringUnavailable] = useState(false);
   const startTimeRef = useRef(null);
   const isMountedRef = useRef(false);
   const isCleaningUpRef = useRef(false);
   const visibleRef = useRef(visible);
   const cleanupRecordingRef = useRef(null);
+  const meteringIntervalRef = useRef(null);
+  const fallbackWarnedRef = useRef(false);
 
   const safeSetState = useCallback((setter, value) => {
     if (isMountedRef.current) {
@@ -72,6 +90,13 @@ export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
   const warnIgnoredCleanupError = useCallback((error) => {
     if (__DEV__) {
       console.warn('[voice] ignored cleanup error', error?.message ?? error);
+    }
+  }, []);
+
+  const clearMeteringInterval = useCallback(() => {
+    if (meteringIntervalRef.current) {
+      clearInterval(meteringIntervalRef.current);
+      meteringIntervalRef.current = null;
     }
   }, []);
 
@@ -97,12 +122,67 @@ export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
   const durationMillis = recorderState?.durationMillis ?? 0;
   const durationSeconds = Math.max(0, Math.round(durationMillis / 1000));
 
+  const pushWaveformLevel = useCallback((level) => {
+    safeSetState(setWaveformLevels, (current) => {
+      const next = Array.isArray(current) ? current.slice(1) : [];
+      next.push(level);
+      return next.slice(-WAVEFORM_BAR_COUNT);
+    });
+  }, [safeSetState]);
+
+  const startMetering = useCallback(() => {
+    clearMeteringInterval();
+    fallbackWarnedRef.current = false;
+    safeSetState(setMeteringUnavailable, false);
+    safeSetState(setWaveformLevels, Array(WAVEFORM_BAR_COUNT).fill(0.04));
+
+    let pollsWithoutMetering = 0;
+    meteringIntervalRef.current = setInterval(() => {
+      if (!isMountedRef.current || !visibleRef.current || !recorder) {
+        clearMeteringInterval();
+        return;
+      }
+
+      let status = null;
+      try {
+        status = recorder.getStatus?.();
+      } catch (error) {
+        warnIgnoredCleanupError(error);
+        clearMeteringInterval();
+        return;
+      }
+
+      if (!status?.isRecording) {
+        pushWaveformLevel(0.04);
+        return;
+      }
+
+      const normalized = normalizeMetering(status.metering);
+      if (normalized === null) {
+        pollsWithoutMetering += 1;
+        if (pollsWithoutMetering >= 6 && !fallbackWarnedRef.current) {
+          fallbackWarnedRef.current = true;
+          safeSetState(setMeteringUnavailable, true);
+          if (__DEV__) {
+            console.warn('[voice] real metering unavailable, using fallback waveform');
+          }
+        }
+        return;
+      }
+
+      safeSetState(setMeteringUnavailable, false);
+      pollsWithoutMetering = 0;
+      pushWaveformLevel(normalized);
+    }, 110);
+  }, [clearMeteringInterval, pushWaveformLevel, recorder, safeSetState, warnIgnoredCleanupError]);
+
   const cleanupRecording = useCallback(async () => {
     if (isCleaningUpRef.current) {
       return;
     }
 
     isCleaningUpRef.current = true;
+    clearMeteringInterval();
     try {
       if (getRecorderIsRecording()) {
         await recorder?.stop?.();
@@ -112,8 +192,10 @@ export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
     } finally {
       startTimeRef.current = null;
       isCleaningUpRef.current = false;
+      safeSetState(setMeteringUnavailable, false);
+      safeSetState(setWaveformLevels, Array(WAVEFORM_BAR_COUNT).fill(0.04));
     }
-  }, [getRecorderIsRecording, recorder, warnIgnoredCleanupError]);
+  }, [clearMeteringInterval, getRecorderIsRecording, recorder, safeSetState, warnIgnoredCleanupError]);
 
   const stopRecording = useCallback(async () => {
     if (!isMountedRef.current || isCleaningUpRef.current || !getRecorderIsRecording()) {
@@ -121,6 +203,7 @@ export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
     }
 
     safeSetState(setIsStopping, true);
+    clearMeteringInterval();
     try {
       await recorder.stop();
       const nextUri = getRecorderUri();
@@ -152,8 +235,10 @@ export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
     } finally {
       safeSetState(setIsStopping, false);
       startTimeRef.current = null;
+      safeSetState(setMeteringUnavailable, false);
+      safeSetState(setWaveformLevels, Array(WAVEFORM_BAR_COUNT).fill(0.04));
     }
-  }, [durationSeconds, getRecorderIsRecording, getRecorderUri, recorder, safeSetState]);
+  }, [clearMeteringInterval, durationSeconds, getRecorderIsRecording, getRecorderUri, recorder, safeSetState]);
 
   const startRecording = useCallback(async () => {
     if (!isMountedRef.current || isStarting || isRecording || isCleaningUpRef.current) {
@@ -179,6 +264,7 @@ export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
       }
       recorder.record();
       startTimeRef.current = Date.now();
+      startMetering();
       trackEvent('brain_dump_voice_recording_started');
     } catch (error) {
       if (__DEV__) {
@@ -188,7 +274,7 @@ export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
     } finally {
       safeSetState(setIsStarting, false);
     }
-  }, [isRecording, isStarting, recorder, safeSetState]);
+  }, [isRecording, isStarting, recorder, safeSetState, startMetering]);
 
   const closeSheet = useCallback(async () => {
     await cleanupRecording();
@@ -206,9 +292,10 @@ export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
       safeSetState(setTranscript, '');
       safeSetState(setAudioUri, null);
     } else {
+      clearMeteringInterval();
       void cleanupRecording();
     }
-  }, [cleanupRecording, safeSetState, visible]);
+  }, [clearMeteringInterval, cleanupRecording, safeSetState, visible]);
 
   useEffect(
     () => {
@@ -217,14 +304,15 @@ export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
       return () => {
         isMountedRef.current = false;
         visibleRef.current = false;
+        clearMeteringInterval();
         void cleanupRecordingRef.current?.();
       };
     },
-    [],
+    [clearMeteringInterval],
   );
 
   const canUseTranscript = transcript.trim().length > 0;
-  const meteringLevel = recorderState?.metering;
+  const meteringLevel = normalizeMetering(recorderState?.metering);
   const sheetTitle = useMemo(() => (isRecording ? 'Listening...' : 'Voice Dump'), [isRecording]);
 
   return (
@@ -241,7 +329,11 @@ export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
             </Pressable>
           </View>
 
-          <AudioWaveform isRecording={isRecording} level={meteringLevel} />
+          <AudioWaveform
+            isRecording={isRecording}
+            level={meteringLevel}
+            levels={meteringUnavailable ? null : waveformLevels}
+          />
           <Text style={styles.timer}>{formatDuration(durationMillis)}</Text>
           <Text style={styles.helper}>
             {audioUri ? 'Recording saved on this device for this session.' : 'Audio stays local in this MVP.'}

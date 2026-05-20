@@ -58,33 +58,88 @@ export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
   const [transcript, setTranscript] = useState('');
   const [statusMessage, setStatusMessage] = useState(null);
   const startTimeRef = useRef(null);
+  const isMountedRef = useRef(false);
+  const isCleaningUpRef = useRef(false);
+  const visibleRef = useRef(visible);
+  const cleanupRecordingRef = useRef(null);
 
-  const isRecording = Boolean(recorderState?.isRecording);
+  const safeSetState = useCallback((setter, value) => {
+    if (isMountedRef.current) {
+      setter(value);
+    }
+  }, []);
+
+  const warnIgnoredCleanupError = useCallback((error) => {
+    if (__DEV__) {
+      console.warn('[voice] ignored cleanup error', error?.message ?? error);
+    }
+  }, []);
+
+  const getRecorderIsRecording = useCallback(() => {
+    try {
+      return Boolean(recorder?.isRecording || recorderState?.isRecording);
+    } catch (error) {
+      warnIgnoredCleanupError(error);
+      return Boolean(recorderState?.isRecording);
+    }
+  }, [recorder, recorderState?.isRecording, warnIgnoredCleanupError]);
+
+  const getRecorderUri = useCallback(() => {
+    try {
+      return recorder?.uri ?? null;
+    } catch (error) {
+      warnIgnoredCleanupError(error);
+      return null;
+    }
+  }, [recorder, warnIgnoredCleanupError]);
+
+  const isRecording = visible ? Boolean(recorderState?.isRecording) : false;
   const durationMillis = recorderState?.durationMillis ?? 0;
   const durationSeconds = Math.max(0, Math.round(durationMillis / 1000));
 
-  const stopRecording = useCallback(async () => {
-    if (!recorder?.isRecording && !recorderState?.isRecording) {
+  const cleanupRecording = useCallback(async () => {
+    if (isCleaningUpRef.current) {
       return;
     }
 
-    setIsStopping(true);
+    isCleaningUpRef.current = true;
+    try {
+      if (getRecorderIsRecording()) {
+        await recorder?.stop?.();
+      }
+    } catch (error) {
+      warnIgnoredCleanupError(error);
+    } finally {
+      startTimeRef.current = null;
+      isCleaningUpRef.current = false;
+    }
+  }, [getRecorderIsRecording, recorder, warnIgnoredCleanupError]);
+
+  const stopRecording = useCallback(async () => {
+    if (!isMountedRef.current || isCleaningUpRef.current || !getRecorderIsRecording()) {
+      return;
+    }
+
+    safeSetState(setIsStopping, true);
     try {
       await recorder.stop();
-      const status = recorder.getStatus?.();
-      const nextUri = recorder.uri ?? status?.url ?? null;
-      setAudioUri(nextUri);
+      const nextUri = getRecorderUri();
+      safeSetState(setAudioUri, nextUri);
       trackEvent('brain_dump_voice_recording_stopped', {
         duration_seconds: durationSeconds,
       });
 
       const nextTranscript = await transcribeVoiceDump(nextUri);
+      if (!isMountedRef.current || !visibleRef.current) {
+        return;
+      }
+
       if (nextTranscript) {
-        setTranscript(nextTranscript);
-        setStatusMessage(null);
+        safeSetState(setTranscript, nextTranscript);
+        safeSetState(setStatusMessage, null);
       } else {
-        setTranscript('');
-        setStatusMessage("Voice transcription isn't connected yet.");
+        safeSetState(setTranscript, '');
+        safeSetState(setStatusMessage, "Voice transcription isn't connected yet.");
         trackEvent('brain_dump_voice_transcription_unavailable', {
           has_audio: Boolean(nextUri),
         });
@@ -93,29 +148,35 @@ export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
       if (__DEV__) {
         console.warn('[voice-dump] stop failed:', error?.message ?? error);
       }
-      setStatusMessage('Could not stop recording cleanly. Try again.');
+      safeSetState(setStatusMessage, 'Could not stop recording cleanly. Try again.');
     } finally {
-      setIsStopping(false);
+      safeSetState(setIsStopping, false);
       startTimeRef.current = null;
     }
-  }, [durationSeconds, recorder, recorderState?.isRecording]);
+  }, [durationSeconds, getRecorderIsRecording, getRecorderUri, recorder, safeSetState]);
 
   const startRecording = useCallback(async () => {
-    if (isStarting || isRecording) {
+    if (!isMountedRef.current || isStarting || isRecording || isCleaningUpRef.current) {
       return;
     }
 
-    setIsStarting(true);
-    setStatusMessage(null);
-    setTranscript('');
-    setAudioUri(null);
+    safeSetState(setIsStarting, true);
+    safeSetState(setStatusMessage, null);
+    safeSetState(setTranscript, '');
+    safeSetState(setAudioUri, null);
 
     try {
       await setAudioModeAsync({
         allowsRecording: true,
         playsInSilentMode: true,
       });
+      if (!isMountedRef.current || !visibleRef.current) {
+        return;
+      }
       await recorder.prepareToRecordAsync(RECORDING_OPTIONS);
+      if (!isMountedRef.current || !visibleRef.current) {
+        return;
+      }
       recorder.record();
       startTimeRef.current = Date.now();
       trackEvent('brain_dump_voice_recording_started');
@@ -123,34 +184,43 @@ export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
       if (__DEV__) {
         console.warn('[voice-dump] start failed:', error?.message ?? error);
       }
-      setStatusMessage('Could not start Voice Dump. Try again.');
+      safeSetState(setStatusMessage, 'Could not start Voice Dump. Try again.');
     } finally {
-      setIsStarting(false);
+      safeSetState(setIsStarting, false);
     }
-  }, [isRecording, isStarting, recorder]);
+  }, [isRecording, isStarting, recorder, safeSetState]);
 
   const closeSheet = useCallback(async () => {
-    if (recorder?.isRecording || recorderState?.isRecording) {
-      await stopRecording();
-    }
+    await cleanupRecording();
     onClose?.();
-  }, [onClose, recorder, recorderState?.isRecording, stopRecording]);
+  }, [cleanupRecording, onClose]);
 
   useEffect(() => {
+    cleanupRecordingRef.current = cleanupRecording;
+  }, [cleanupRecording]);
+
+  useEffect(() => {
+    visibleRef.current = visible;
     if (visible) {
-      setStatusMessage(null);
-      setTranscript('');
-      setAudioUri(null);
+      safeSetState(setStatusMessage, null);
+      safeSetState(setTranscript, '');
+      safeSetState(setAudioUri, null);
+    } else {
+      void cleanupRecording();
     }
-  }, [visible]);
+  }, [cleanupRecording, safeSetState, visible]);
 
   useEffect(
-    () => () => {
-      if (recorder?.isRecording) {
-        void recorder.stop().catch(() => {});
-      }
+    () => {
+      isMountedRef.current = true;
+
+      return () => {
+        isMountedRef.current = false;
+        visibleRef.current = false;
+        void cleanupRecordingRef.current?.();
+      };
     },
-    [recorder],
+    [],
   );
 
   const canUseTranscript = transcript.trim().length > 0;

@@ -483,16 +483,31 @@ export async function syncCacheWriteQueue() {
     }
 
     const rows = unsynced.map((entry) => ({
+      user_id: entry.user_id ?? null,
+      scope: entry.scope ?? 'user',
       task_title_normalized: entry.task_title_normalized,
+      task_family: entry.task_family ?? entry.task_title_normalized ?? 'generic_task',
       task_category: entry.task_category,
+      category: entry.category ?? entry.task_category ?? null,
+      context_bucket: entry.context_bucket ?? {},
+      prompt_version: entry.prompt_version,
+      variant_type: entry.variant_type ?? 'default',
       micro_steps: entry.micro_steps,
+      steps: entry.steps ?? entry.micro_steps,
       generated_by: entry.generated_by,
+      source: entry.source ?? entry.generated_by ?? 'ai',
+      shown_count: entry.shown_count ?? 0,
+      used_count: entry.used_count ?? 0,
       created_at: entry.created_at,
+      updated_at: new Date().toISOString(),
     }));
 
     const { error } = await supabase
       .from('breakdown_cache')
-      .upsert(rows, { onConflict: 'task_category,task_title_normalized', ignoreDuplicates: true });
+      .upsert(rows, {
+        onConflict: 'prompt_version,scope,user_id,task_family,variant_type,task_title_normalized',
+        ignoreDuplicates: true,
+      });
 
     if (error) {
       throw error;

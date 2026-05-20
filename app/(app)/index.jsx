@@ -7,6 +7,7 @@ import {
   ActivityIndicator,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -23,6 +24,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useTheme } from '@/hooks/use-theme';
 import { getSmartNextTask } from '@/ai/selection';
+import { BREAKDOWN_VARIANTS, recordBreakdownFeedback } from '@/ai/breakdown';
 import { useAuth } from '@/utils/AuthContext';
 import { formatDisplayDate, formatDisplayTime } from '@/utils/dateTime';
 import {
@@ -165,6 +167,8 @@ export default function HomeScreen() {
   const [isQueueOpen, setIsQueueOpen] = useState(false);
   const [breakdownTaskId, setBreakdownTaskId] = useState(null);
   const [breakdownSteps, setBreakdownSteps] = useState([]);
+  const [breakdownMeta, setBreakdownMeta] = useState(null);
+  const [shownBreakdownVariantIds, setShownBreakdownVariantIds] = useState([]);
   const [isBreakdownLoading, setIsBreakdownLoading] = useState(false);
   const [breakdownMessage, setBreakdownMessage] = useState(null);
   const [smartSelection, setSmartSelection] = useState(null);
@@ -310,7 +314,7 @@ export default function HomeScreen() {
   }, [cardOpacity, cardTranslateX]);
 
   const openBreakdown = useCallback(
-    async (message = null, taskOverride = null) => {
+    async (message = null, taskOverride = null, options = {}) => {
       const targetTask = taskOverride ?? currentTask;
 
       if (!targetTask) {
@@ -318,9 +322,19 @@ export default function HomeScreen() {
       }
 
       setBreakdownTaskId(targetTask.id);
-      setBreakdownMessage(message);
+      const loadingMessage =
+        options.variantType === BREAKDOWN_VARIANTS.alternate
+          ? 'Trying another way...'
+          : options.variantType === BREAKDOWN_VARIANTS.smaller
+            ? 'Breaking it down further...'
+            : message;
+      setBreakdownMessage(loadingMessage);
       setIsBreakdownLoading(true);
       completedBreakdownTrackedRef.current = false;
+      const previousSteps = breakdownSteps.map((step) => step.text).filter(Boolean);
+      if (!options.variantType || options.variantType === BREAKDOWN_VARIANTS.default) {
+        setShownBreakdownVariantIds([]);
+      }
       trackBreakdownTriggered(user?.id, targetTask, {
         trigger_reason: message ? 'auto_skip_resistance' : 'manual',
         momentum_at_trigger: sessionState?.momentum,
@@ -329,7 +343,29 @@ export default function HomeScreen() {
       });
 
       try {
-        const steps = await getBreakdownSteps(targetTask, profile);
+        if (options.feedbackType && breakdownMeta) {
+          void recordBreakdownFeedback(breakdownMeta, options.feedbackType);
+        }
+
+        const steps = await getBreakdownSteps(targetTask, profile, {
+          variantType: options.variantType ?? BREAKDOWN_VARIANTS.default,
+          previousSteps,
+          currentVariantId: breakdownMeta?.id ?? null,
+          excludeVariantIds: shownBreakdownVariantIds,
+          forceRegenerate: Boolean(options.forceRegenerate),
+        });
+        if (steps?.fallbackMessage) {
+          setBreakdownMessage(steps.fallbackMessage);
+        } else if (options.variantType) {
+          setBreakdownMessage(null);
+        }
+        const nextMeta = steps?.breakdownMeta ?? null;
+        setBreakdownMeta(nextMeta);
+        if (nextMeta?.id) {
+          setShownBreakdownVariantIds((ids) =>
+            ids.includes(nextMeta.id) ? ids : [...ids, nextMeta.id],
+          );
+        }
         setBreakdownSteps(
           steps.slice(0, 5).map((step, index) => ({
             id: `${targetTask.id}-${index}`,
@@ -341,12 +377,20 @@ export default function HomeScreen() {
         if (__DEV__) {
           console.warn('[home] breakdown failed:', error?.message ?? error);
         }
-        setErrorMessage('Could not break that down yet. Try again.');
+        setErrorMessage(options.variantType ? "I couldn't generate another version right now." : 'Could not break that down yet. Try again.');
       } finally {
         setIsBreakdownLoading(false);
       }
     },
-    [currentTask, profile, sessionState?.momentum, user?.id],
+    [
+      breakdownMeta,
+      breakdownSteps,
+      currentTask,
+      profile,
+      sessionState?.momentum,
+      shownBreakdownVariantIds,
+      user?.id,
+    ],
   );
 
   const closeBreakdown = useCallback((options = {}) => {
@@ -358,6 +402,8 @@ export default function HomeScreen() {
     }
     setBreakdownTaskId(null);
     setBreakdownSteps([]);
+    setBreakdownMeta(null);
+    setShownBreakdownVariantIds([]);
     setBreakdownMessage(null);
     setIsBreakdownLoading(false);
   }, [breakdownSteps, breakdownTaskId, user?.id]);
@@ -391,6 +437,9 @@ export default function HomeScreen() {
         }
 
         if (action === 'complete') {
+          if (isBreakdownOpen && breakdownMeta) {
+            void recordBreakdownFeedback(breakdownMeta, 'completed_after_shown');
+          }
           trackTaskCompleted(user.id, currentTask, {
             momentum: result?.momentum,
             was_broken_down: isBreakdownOpen,
@@ -403,6 +452,9 @@ export default function HomeScreen() {
             });
           }
         } else {
+          if (isBreakdownOpen && breakdownMeta) {
+            void recordBreakdownFeedback(breakdownMeta, 'skipped_after_shown');
+          }
           trackTaskSkipped(user.id, currentTask, {
             momentum_at_skip: result?.momentum,
           });
@@ -482,6 +534,7 @@ export default function HomeScreen() {
     },
     [
       closeBreakdown,
+      breakdownMeta,
       currentTask,
       isBreakdownOpen,
       loadQueue,
@@ -562,6 +615,10 @@ export default function HomeScreen() {
           backgroundColor: UI.bg,
           paddingTop: insets.top,
           paddingBottom: Math.max(insets.bottom, 10) + 6,
+        },
+        scrollContent: {
+          flexGrow: 1,
+          paddingBottom: Math.max(insets.bottom, 10) + 104,
         },
         header: {
           flexDirection: 'row',
@@ -950,6 +1007,12 @@ export default function HomeScreen() {
           borderWidth: 1,
           borderColor: UI.border,
         },
+        secondaryButtonInner: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 6,
+        },
         secondaryText: {
           fontFamily: TYPE.sans,
           fontSize: 11,
@@ -1209,31 +1272,35 @@ export default function HomeScreen() {
 
   return (
     <View style={stylesThemed.root}>
-      <Animated.View entering={FadeInUp.duration(400).delay(0)} style={stylesThemed.header}>
-        <Text style={stylesThemed.wordmark}>DROME</Text>
-        <View style={stylesThemed.iconRow}>
-          {__DEV__ ? (
-            <Pressable hitSlop={8} style={stylesThemed.devSignOut} onPress={onDevSignOut}>
-              <Text style={stylesThemed.devSignOutText}>Dev Sign Out</Text>
+      <ScrollView
+        contentContainerStyle={stylesThemed.scrollContent}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}>
+        <Animated.View entering={FadeInUp.duration(400).delay(0)} style={stylesThemed.header}>
+          <Text style={stylesThemed.wordmark}>DROME</Text>
+          <View style={stylesThemed.iconRow}>
+            {__DEV__ ? (
+              <Pressable hitSlop={8} style={stylesThemed.devSignOut} onPress={onDevSignOut}>
+                <Text style={stylesThemed.devSignOutText}>Dev Sign Out</Text>
+              </Pressable>
+            ) : null}
+            <Pressable hitSlop={12} accessibilityLabel="Theme" style={stylesThemed.iconButton}>
+              <Feather name={isDark ? 'sun' : 'moon'} size={16} color={UI.text} />
             </Pressable>
-          ) : null}
-          <Pressable hitSlop={12} accessibilityLabel="Theme" style={stylesThemed.iconButton}>
-            <Feather name={isDark ? 'sun' : 'moon'} size={16} color={UI.text} />
-          </Pressable>
-          <Pressable hitSlop={12} accessibilityLabel="Settings" style={stylesThemed.iconButton}>
-            <Feather name="menu" size={17} color={UI.text} />
-          </Pressable>
-        </View>
-      </Animated.View>
+            <Pressable hitSlop={12} accessibilityLabel="Settings" style={stylesThemed.iconButton}>
+              <Feather name="menu" size={17} color={UI.text} />
+            </Pressable>
+          </View>
+        </Animated.View>
 
-      <Animated.View entering={FadeInUp.duration(400).delay(40)} style={stylesThemed.greetingBlock}>
-        <Text style={stylesThemed.greeting}>Good evening.</Text>
-        <Text style={stylesThemed.greetingSub}>{"Let's get one important thing done."}</Text>
-      </Animated.View>
+        <Animated.View entering={FadeInUp.duration(400).delay(40)} style={stylesThemed.greetingBlock}>
+          <Text style={stylesThemed.greeting}>Good evening.</Text>
+          <Text style={stylesThemed.greetingSub}>{"Let's get one important thing done."}</Text>
+        </Animated.View>
 
-      <View style={stylesThemed.spacer} />
+        <View style={stylesThemed.spacer} />
 
-      <Animated.View entering={FadeInUp.duration(400).delay(180)} style={stylesThemed.lowerBlock}>
+        <Animated.View entering={FadeInUp.duration(400).delay(180)} style={stylesThemed.lowerBlock}>
         {isLoading ? (
           <View style={stylesThemed.card}>
             <ActivityIndicator color={UI.blue} />
@@ -1380,14 +1447,53 @@ export default function HomeScreen() {
 
               <View style={stylesThemed.secondaryRow}>
                 {isBreakdownOpen ? (
-                  <Pressable
-                    style={stylesThemed.secondaryButton}
-                    onPress={closeBreakdown}
-                    disabled={isAnimating || !currentTask}>
-                    <Text style={stylesThemed.secondaryText}>
-                      {allBreakdownStepsComplete ? 'Keep going' : 'Make smaller'}
-                    </Text>
-                  </Pressable>
+                  allBreakdownStepsComplete ? (
+                    <Pressable
+                      style={stylesThemed.secondaryButton}
+                      onPress={closeBreakdown}
+                      disabled={isAnimating || !currentTask}>
+                      <View style={stylesThemed.secondaryButtonInner}>
+                        <Feather name="chevron-up" size={13} color="rgba(244, 247, 255, 0.72)" />
+                        <Text style={stylesThemed.secondaryText}>Minimize</Text>
+                      </View>
+                    </Pressable>
+                  ) : (
+                    <>
+                      <Pressable
+                        style={stylesThemed.secondaryButton}
+                        onPress={() =>
+                          openBreakdown(null, currentTask, {
+                            variantType: BREAKDOWN_VARIANTS.smaller,
+                            feedbackType: 'make_smaller',
+                            forceRegenerate: true,
+                          })
+                        }
+                        disabled={isAnimating || isBreakdownLoading || !currentTask}>
+                        <Text style={stylesThemed.secondaryText}>Break down further</Text>
+                      </Pressable>
+                      <Pressable
+                        style={stylesThemed.secondaryButton}
+                        onPress={() =>
+                          openBreakdown(null, currentTask, {
+                            variantType: BREAKDOWN_VARIANTS.alternate,
+                            feedbackType: 'try_another_way',
+                            forceRegenerate: true,
+                          })
+                        }
+                        disabled={isAnimating || isBreakdownLoading || !currentTask}>
+                        <Text style={stylesThemed.secondaryText}>Try another way</Text>
+                      </Pressable>
+                      <Pressable
+                        style={stylesThemed.secondaryButton}
+                        onPress={closeBreakdown}
+                        disabled={isAnimating || !currentTask}>
+                        <View style={stylesThemed.secondaryButtonInner}>
+                          <Feather name="chevron-up" size={13} color="rgba(244, 247, 255, 0.72)" />
+                          <Text style={stylesThemed.secondaryText}>Minimize</Text>
+                        </View>
+                      </Pressable>
+                    </>
+                  )
                 ) : (
                   <>
                     <Pressable
@@ -1492,7 +1598,8 @@ export default function HomeScreen() {
             )}
           </View>
         ) : null}
-      </Animated.View>
+        </Animated.View>
+      </ScrollView>
 
       <Pressable
         accessibilityLabel="Brain dump"

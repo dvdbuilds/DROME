@@ -124,9 +124,118 @@ export async function analyzeBrainDumpWithClaude(text, options = {}) {
   }
 }
 
-export async function getBreakdownWithClaude() {
-  // TODO: Route premium breakdown generation through a Supabase Edge Function.
-  return { ok: false, reasonType: 'not_implemented', message: 'AI breakdown is not connected yet.' };
+function normalizeBreakdownSteps(value) {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  return value
+    .map((step) => String(step ?? '').trim())
+    .filter(Boolean)
+    .slice(0, 7);
+}
+
+export async function getBreakdownWithClaude(task, userProfile = {}, options = {}) {
+  try {
+    if (__DEV__) {
+      console.log('[aiClient] calling get-breakdown', {
+        premium: options.isPremium === true,
+        category: task?.category ?? null,
+        difficulty: task?.difficulty ?? null,
+      });
+    }
+
+    const request = supabase.functions.invoke('get-breakdown', {
+      body: {
+        task: {
+          id: task?.id,
+          title: task?.title,
+          category: task?.category,
+          importance: task?.importance,
+          difficulty: task?.difficulty,
+          skip_count: task?.skip_count,
+          estimated_minutes: task?.estimated_minutes,
+          due_date: task?.due_date ?? null,
+          due_time: task?.due_time ?? null,
+        },
+        userProfile: {
+          peak_hours: userProfile?.peak_hours,
+          most_skipped_category: userProfile?.most_skipped_category,
+          skip_rate: userProfile?.skip_rate,
+          preferred_step_count: userProfile?.preferred_step_count,
+          momentum: userProfile?.momentum ?? userProfile?.momentum_avg,
+          current_hour: new Date().getHours(),
+        },
+        user_id: options.userId ?? userProfile?.id ?? userProfile?.user_id,
+        is_premium: options.isPremium === true,
+        variant_type: options.variantType ?? 'default',
+        previous_steps: Array.isArray(options.previousSteps) ? options.previousSteps : undefined,
+        current_variant_id: options.currentVariantId ?? null,
+        exclude_variant_ids: Array.isArray(options.excludeVariantIds)
+          ? options.excludeVariantIds
+          : [],
+        prompt_version: options.promptVersion,
+        force_regenerate: options.forceRegenerate === true,
+        task_family: options.taskFamily,
+        context_bucket: options.contextBucket,
+      },
+    });
+
+    const { data, error } = await Promise.race([request, timeout(AI_TIMEOUT_MS)]);
+
+    if (__DEV__) {
+      console.log('[aiClient] get-breakdown response', {
+        hasData: Boolean(data),
+        hasError: Boolean(error),
+        errorType: data?.error_type ?? data?.reason_type ?? null,
+        stepCount: Array.isArray(data?.steps) ? data.steps.length : null,
+      });
+    }
+
+    if (error) {
+      throw error;
+    }
+
+    if (!data?.ok && data?.success !== true) {
+      return {
+        ok: false,
+        reasonType: data?.error_type ?? data?.reason_type ?? 'ai_unavailable',
+        message: data?.message ?? 'AI breakdown is unavailable right now.',
+        steps: [],
+      };
+    }
+
+    const steps = normalizeBreakdownSteps(data.steps);
+    if (steps.length === 0) {
+      return {
+        ok: false,
+        reasonType: 'empty_steps',
+        message: 'AI breakdown is unavailable right now.',
+        steps: [],
+      };
+    }
+
+    return {
+      ok: true,
+      steps,
+      source: data.source ?? 'ai',
+      fallback_used: false,
+      confidence: data.confidence ?? null,
+      suggested_step_count: data.suggested_step_count ?? steps.length,
+      variant_id: data.variant_id ?? data.id ?? null,
+    };
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[ai-client] breakdown AI failed:', error?.message ?? error);
+    }
+
+    return {
+      ok: false,
+      reasonType: friendlyReason(error),
+      message: 'AI breakdown is unavailable right now.',
+      steps: [],
+    };
+  }
 }
 
 export async function parseRhythmWithClaude() {

@@ -27,6 +27,7 @@ import { getSmartNextTask } from '@/ai/selection';
 import { BREAKDOWN_VARIANTS, recordBreakdownFeedback } from '@/ai/breakdown';
 import { useAuth } from '@/utils/AuthContext';
 import { formatDisplayDate, formatDisplayTime } from '@/utils/dateTime';
+import { suggestFollowUpTask, shouldShowFollowUpSuggestion } from '@/utils/followUpSuggestions';
 import {
   trackBreakdownAbandoned,
   trackBreakdownCompleted,
@@ -44,6 +45,7 @@ import {
 import { getBreakdownSteps } from '@/utils/breakdown';
 import {
   completeTask,
+  createTasks,
   getExecutionQueue,
   getSessionState,
   getTaskDurationSignal,
@@ -172,6 +174,7 @@ export default function HomeScreen() {
   const [isBreakdownLoading, setIsBreakdownLoading] = useState(false);
   const [breakdownMessage, setBreakdownMessage] = useState(null);
   const [smartSelection, setSmartSelection] = useState(null);
+  const [followUpSuggestion, setFollowUpSuggestion] = useState(null);
   const deferTimers = useRef(new Map());
   const sessionTrackedRef = useRef(false);
   const completedBreakdownTrackedRef = useRef(false);
@@ -450,6 +453,18 @@ export default function HomeScreen() {
               was_due: (result?.timingState ?? currentTask.timing_state) === 'due',
               was_overdue: (result?.timingState ?? currentTask.timing_state) === 'overdue',
             });
+            setFollowUpSuggestion(null);
+          } else {
+            const suggestion = suggestFollowUpTask(currentTask, { category: currentTask.category });
+            if (shouldShowFollowUpSuggestion(suggestion)) {
+              setFollowUpSuggestion(suggestion);
+              trackEvent('smart_follow_up_shown', {
+                source_task_category: currentTask.category ?? 'generic',
+                confidence_bucket: suggestion.confidence_bucket,
+              });
+            } else {
+              setFollowUpSuggestion(null);
+            }
           }
         } else {
           if (isBreakdownOpen && breakdownMeta) {
@@ -466,6 +481,7 @@ export default function HomeScreen() {
         }
 
         if (action === 'skip') {
+          setFollowUpSuggestion(null);
           setSkippedTaskId(currentTask.id);
           if (result?.message) {
             setErrorMessage(result.message);
@@ -605,6 +621,40 @@ export default function HomeScreen() {
 
     console.log('[auth] dev sign out successful');
     router.replace('/(onboarding)');
+  }
+
+  async function addFollowUpTask() {
+    if (!followUpSuggestion?.title || !user?.id) return;
+    try {
+      await createTasks(user.id, [
+        {
+          title: followUpSuggestion.title,
+          category: 'focus',
+          importance: 'a_lot',
+          difficulty: '3',
+          source: 'smart_follow_up',
+          status: 'active',
+          is_actionable: true,
+        },
+      ]);
+      trackEvent('smart_follow_up_added', {
+        confidence_bucket: followUpSuggestion.confidence_bucket,
+      });
+      setFollowUpSuggestion(null);
+      void loadQueue();
+    } catch (error) {
+      if (__DEV__) console.warn('[home] smart follow-up add failed:', error?.message ?? error);
+      setErrorMessage('Could not add that next step. Try again.');
+    }
+  }
+
+  function dismissFollowUpTask() {
+    if (followUpSuggestion) {
+      trackEvent('smart_follow_up_dismissed', {
+        confidence_bucket: followUpSuggestion.confidence_bucket,
+      });
+    }
+    setFollowUpSuggestion(null);
   }
 
   const stylesThemed = useMemo(
@@ -1264,6 +1314,59 @@ export default function HomeScreen() {
           textAlign: 'center',
           marginBottom: 12,
         },
+        followUpCard: {
+          marginTop: 2,
+          marginBottom: 12,
+          padding: 12,
+          borderRadius: 14,
+          backgroundColor: 'rgba(255, 255, 255, 0.04)',
+          borderWidth: 1,
+          borderColor: 'rgba(104, 165, 255, 0.14)',
+        },
+        followUpLabel: {
+          fontFamily: TYPE.sans,
+          fontSize: 10,
+          fontWeight: '600',
+          color: UI.faint,
+          marginBottom: 5,
+        },
+        followUpTitle: {
+          fontFamily: TYPE.sans,
+          fontSize: 14,
+          lineHeight: 18,
+          color: UI.text,
+          marginBottom: 10,
+        },
+        followUpActions: {
+          flexDirection: 'row',
+          gap: 8,
+        },
+        followUpPrimary: {
+          flex: 1,
+          minHeight: 34,
+          borderRadius: 10,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: 'rgba(78, 139, 255, 0.18)',
+          borderWidth: 1,
+          borderColor: 'rgba(104, 165, 255, 0.28)',
+        },
+        followUpSecondary: {
+          flex: 1,
+          minHeight: 34,
+          borderRadius: 10,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: 'rgba(255, 255, 255, 0.035)',
+          borderWidth: 1,
+          borderColor: UI.border,
+        },
+        followUpActionText: {
+          fontFamily: TYPE.sans,
+          fontSize: 11,
+          fontWeight: '500',
+          color: UI.text,
+        },
       }),
     [insets],
   );
@@ -1518,6 +1621,21 @@ export default function HomeScreen() {
         )}
 
         {errorMessage ? <Text style={stylesThemed.statusText}>{errorMessage}</Text> : null}
+
+        {followUpSuggestion ? (
+          <View style={stylesThemed.followUpCard}>
+            <Text style={stylesThemed.followUpLabel}>Next step?</Text>
+            <Text style={stylesThemed.followUpTitle}>{followUpSuggestion.title}</Text>
+            <View style={stylesThemed.followUpActions}>
+              <Pressable style={stylesThemed.followUpPrimary} onPress={addFollowUpTask}>
+                <Text style={stylesThemed.followUpActionText}>Add task</Text>
+              </Pressable>
+              <Pressable style={stylesThemed.followUpSecondary} onPress={dismissFollowUpTask}>
+                <Text style={stylesThemed.followUpActionText}>Not now</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
 
         {queue.length > 0 ? (
           <View style={stylesThemed.queueDropdownShell}>

@@ -1,4 +1,5 @@
 import { Feather } from '@expo/vector-icons';
+import NetInfo from '@react-native-community/netinfo';
 import { useFocusEffect } from '@react-navigation/native';
 import { useCallback, useMemo, useState } from 'react';
 import {
@@ -16,7 +17,8 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/utils/AuthContext';
-import { trackRhythmCompleted, trackRhythmCreated } from '@/utils/analytics';
+import { trackEvent, trackRhythmCompleted, trackRhythmCreated } from '@/utils/analytics';
+import { routeNaturalInput } from '@/utils/naturalInputRouter';
 import {
   archiveRhythm,
   completeRhythm,
@@ -28,6 +30,8 @@ import {
   getUrgencyLevel,
   updateRhythm,
 } from '@/utils/rhythmManager';
+import { isPremium } from '@/utils/subscription';
+import { createTasks } from '@/utils/taskManager';
 
 const UI = {
   bg: '#030508',
@@ -162,6 +166,10 @@ export default function RhythmsScreen() {
   const [completingRhythmIds, setCompletingRhythmIds] = useState(() => new Set());
   const [editingRhythm, setEditingRhythm] = useState(null);
   const [form, setForm] = useState(DEFAULT_FORM);
+  const [nlpText, setNlpText] = useState('');
+  const [nlpMessage, setNlpMessage] = useState(null);
+  const [nlpPreview, setNlpPreview] = useState(null);
+  const [isPreviewingNlp, setIsPreviewingNlp] = useState(false);
 
   const stylesThemed = useMemo(
     () =>
@@ -615,6 +623,10 @@ export default function RhythmsScreen() {
     setEditingRhythm(null);
     setForm(DEFAULT_FORM);
     setSaveError(null);
+    setNlpText('');
+    setNlpMessage(null);
+    setNlpPreview(null);
+    setIsPreviewingNlp(false);
     setIsSaving(false);
     setIsDeleting(false);
   }
@@ -624,7 +636,12 @@ export default function RhythmsScreen() {
     setForm(DEFAULT_FORM);
     setSaveError(null);
     setConfirmDeleteOpen(false);
+    setNlpText('');
+    setNlpMessage(null);
+    setNlpPreview(null);
+    setIsPreviewingNlp(false);
     setModalOpen(true);
+    trackEvent('rhythm_nlp_opened');
   }
 
   function openEditModal(rhythm) {
@@ -659,6 +676,116 @@ export default function RhythmsScreen() {
 
   function setFormValue(key, value) {
     setForm((current) => ({ ...current, [key]: value }));
+  }
+
+  function applyParsedRhythmToForm(rhythm) {
+    const fixedDays = asArray(rhythm.fixed_days);
+    const fixedDates = asArray(rhythm.fixed_dates);
+    setForm((current) => ({
+      ...current,
+      title: rhythm.title ?? current.title,
+      frequency: rhythm.frequency ?? current.frequency,
+      scheduling_style: rhythm.scheduling_style ?? current.scheduling_style,
+      target_frequency_count: String(rhythm.target_frequency_count ?? current.target_frequency_count ?? 1),
+      fixed_days: fixedDays.length ? fixedDays : current.fixed_days,
+      fixed_dates: fixedDates.length ? fixedDates : current.fixed_dates,
+      preferred_days: asArray(rhythm.preferred_days),
+      preferred_dates: asArray(rhythm.preferred_dates),
+      scheduled_day: fixedDays[0] ?? current.scheduled_day,
+      scheduled_month_day: fixedDates[0] ?? current.scheduled_month_day,
+      preferred_time: rhythm.preferred_time ?? current.preferred_time,
+      scheduled_time: rhythm.scheduled_time ?? '',
+      auto_surface: rhythm.auto_surface !== false,
+      needs_breakdown: rhythm.needs_breakdown === true,
+      estimated_minutes: rhythm.estimated_minutes ? String(rhythm.estimated_minutes) : '',
+      duration_option: durationOptionFor(rhythm.estimated_minutes),
+    }));
+  }
+
+  async function previewNaturalRhythm() {
+    if (!nlpText.trim() || isPreviewingNlp) return;
+    setIsPreviewingNlp(true);
+    setNlpMessage('Reading that rhythm...');
+    setNlpPreview(null);
+
+    try {
+      const premium = await isPremium(user?.id);
+      const network = await NetInfo.fetch().catch(() => ({ isConnected: false }));
+      const routed = await routeNaturalInput(nlpText, 'rhythm_nlp', {
+        userId: user?.id,
+        isPremium: premium,
+        isOnline: Boolean(network.isConnected),
+      });
+
+      trackEvent('rhythm_nlp_previewed', {
+        detected_count: routed.rhythms.length,
+        had_ambiguity: routed.needs_clarification || routed.input_type === 'mixed',
+        used_ai: routed.used_ai,
+        used_voice: false,
+      });
+
+      setNlpPreview(routed);
+
+      if (routed.input_type === 'one_time_task' && routed.tasks.length > 0) {
+        setNlpMessage('This looks like a one-time task, not a rhythm.');
+        return;
+      }
+
+      if (routed.input_type === 'nudge') {
+        setNlpMessage('This may work better as a gentle nudge than a rhythm.');
+        return;
+      }
+
+      if (routed.rhythms.length > 0) {
+        applyParsedRhythmToForm(routed.rhythms[0]);
+        setNlpMessage(
+          routed.input_type === 'mixed'
+            ? 'I found both tasks and rhythms. I loaded the first rhythm below.'
+            : 'Preview loaded. Edit anything below before saving.',
+        );
+        return;
+      }
+
+      setNlpMessage('I need one clear recurring action to turn this into a rhythm.');
+    } catch (error) {
+      if (__DEV__) console.warn('[rhythms] NLP preview failed:', error?.message ?? error);
+      trackEvent('rhythm_nlp_failed', {
+        reason_type: 'preview_failed',
+        used_ai: false,
+      });
+      setNlpMessage('Could not preview that rhythm. You can still set it up manually.');
+    } finally {
+      setIsPreviewingNlp(false);
+    }
+  }
+
+  async function addNlpTaskAsTask() {
+    const task = nlpPreview?.tasks?.[0];
+    if (!task?.title || !user?.id) return;
+    setIsSaving(true);
+    try {
+      await createTasks(user.id, [
+        {
+          title: task.title,
+          category: task.category ?? 'focus',
+          importance: task.importance ?? 'a_lot',
+          difficulty: task.difficulty ?? '3',
+          estimated_minutes: task.estimated_minutes ?? null,
+          preferred_time: task.preferred_time ?? 'anytime',
+          due_date: task.due_date ?? null,
+          due_time: task.due_time ?? null,
+          source: 'rhythm_nlp_redirect',
+          status: 'active',
+          is_actionable: true,
+        },
+      ]);
+      resetEditSheetState();
+    } catch (error) {
+      if (__DEV__) console.warn('[rhythms] add NLP task failed:', error?.message ?? error);
+      setNlpMessage('Could not add that task. Try again.');
+    } finally {
+      setIsSaving(false);
+    }
   }
 
   function setDurationOption(value) {
@@ -802,6 +929,13 @@ export default function RhythmsScreen() {
       } else {
         await createRhythm(user.id, payload);
         trackRhythmCreated(user.id, payload);
+        if (nlpPreview?.rhythms?.length) {
+          trackEvent('rhythm_nlp_saved', {
+            detected_count: nlpPreview.rhythms.length,
+            used_ai: nlpPreview.used_ai === true,
+            used_voice: false,
+          });
+        }
       }
       resetEditSheetState();
       await loadRhythms();
@@ -1212,6 +1346,105 @@ export default function RhythmsScreen() {
               </Pressable>
             </View>
             <ScrollView showsVerticalScrollIndicator={false}>
+              {!editingRhythm ? (
+                <>
+                  <Text style={stylesThemed.fieldLabel}>What should DROME help you repeat?</Text>
+                  <TextInput
+                    value={nlpText}
+                    onChangeText={setNlpText}
+                    style={stylesThemed.input}
+                    placeholder="Try: workout every morning"
+                    placeholderTextColor={UI.faint}
+                  />
+                  <View style={stylesThemed.chipRow}>
+                    <Pressable
+                      style={[stylesThemed.chip, nlpText.trim() && stylesThemed.chipActive]}
+                      onPress={previewNaturalRhythm}
+                      disabled={!nlpText.trim() || isPreviewingNlp}>
+                      {isPreviewingNlp ? (
+                        <ActivityIndicator color={UI.blue2} />
+                      ) : (
+                        <Text
+                          style={[
+                            stylesThemed.chipText,
+                            nlpText.trim() && stylesThemed.chipTextActive,
+                          ]}>
+                          Preview rhythm
+                        </Text>
+                      )}
+                    </Pressable>
+                    <Pressable
+                      style={stylesThemed.chip}
+                      onPress={() => {
+                        setNlpMessage('Manual setup is ready below.');
+                        setNlpPreview(null);
+                      }}>
+                      <Text style={stylesThemed.chipText}>Set up manually</Text>
+                    </Pressable>
+                  </View>
+                  {nlpMessage ? <Text style={stylesThemed.saveError}>{nlpMessage}</Text> : null}
+                  {nlpPreview?.input_type === 'one_time_task' && nlpPreview.tasks?.length > 0 ? (
+                    <View style={stylesThemed.chipRow}>
+                      <Pressable style={[stylesThemed.chip, stylesThemed.chipActive]} onPress={addNlpTaskAsTask}>
+                        <Text style={[stylesThemed.chipText, stylesThemed.chipTextActive]}>
+                          Add as task
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        style={stylesThemed.chip}
+                        onPress={() => {
+                          setNlpPreview(null);
+                          setNlpMessage(null);
+                        }}>
+                        <Text style={stylesThemed.chipText}>Edit text</Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
+                  {nlpPreview?.input_type === 'mixed' ? (
+                    <View style={stylesThemed.chipRow}>
+                      <Pressable
+                        style={[stylesThemed.chip, stylesThemed.chipActive]}
+                        onPress={() => setNlpMessage('I loaded the rhythm below. Save it when it looks right.')}>
+                        <Text style={[stylesThemed.chipText, stylesThemed.chipTextActive]}>
+                          Keep only rhythms
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        style={stylesThemed.chip}
+                        onPress={() => setNlpMessage('Use Brain Dump when you want to review tasks and rhythms together.')}>
+                        <Text style={stylesThemed.chipText}>Review both</Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
+                  {nlpPreview?.rhythms?.length > 1 ? (
+                    <>
+                      <Text style={stylesThemed.fieldLabel}>
+                        {nlpPreview.rhythms.length} rhythms found
+                      </Text>
+                      <View style={stylesThemed.chipRow}>
+                        {nlpPreview.rhythms.map((rhythm, index) => (
+                          <Pressable
+                            key={rhythm.id ?? `${rhythm.title}-${index}`}
+                            style={[
+                              stylesThemed.chip,
+                              form.title === rhythm.title && stylesThemed.chipActive,
+                            ]}
+                            onPress={() => applyParsedRhythmToForm(rhythm)}>
+                            <Text
+                              style={[
+                                stylesThemed.chipText,
+                                form.title === rhythm.title && stylesThemed.chipTextActive,
+                              ]}>
+                              {rhythm.title}
+                            </Text>
+                          </Pressable>
+                        ))}
+                      </View>
+                    </>
+                  ) : null}
+                </>
+              ) : null}
+
               <Text style={stylesThemed.fieldLabel}>Title</Text>
               <TextInput
                 value={form.title}

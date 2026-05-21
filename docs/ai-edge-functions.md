@@ -14,6 +14,17 @@ Deploy AI task breakdowns:
 supabase functions deploy get-breakdown
 ```
 
+Deploy natural input rhythm parsing:
+
+```sh
+supabase functions deploy parse-rhythm
+```
+
+Brain Dump and Rhythm NLP share the same parsing/routing architecture, but
+their UX intent is different: Brain Dump can review mixed tasks and rhythms,
+while Rhythm NLP is for recurring commitments and redirects one-time items
+back into the task flow after confirmation.
+
 Breakdown cache v2 migration:
 
 ```sh

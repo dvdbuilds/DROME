@@ -34,6 +34,72 @@ function normalizeBrainDumpTask(task, index) {
   };
 }
 
+function normalizeAiRhythm(rhythm, index) {
+  const title = String(rhythm?.title ?? '').trim();
+  if (!title) return null;
+
+  const frequency = ['daily', 'weekly', 'monthly', 'yearly', 'custom'].includes(String(rhythm.frequency))
+    ? String(rhythm.frequency)
+    : 'daily';
+  const schedulingStyle = ['fixed', 'flexible', 'flexible_with_preferred_days'].includes(
+    String(rhythm.scheduling_style),
+  )
+    ? String(rhythm.scheduling_style)
+    : 'flexible';
+  const preferredTime = ['anytime', 'morning', 'afternoon', 'evening', 'night'].includes(
+    String(rhythm.preferred_time),
+  )
+    ? String(rhythm.preferred_time)
+    : 'anytime';
+  const estimated = Number(rhythm.estimated_minutes);
+  const confidence = Number(rhythm.confidence);
+
+  return {
+    id: `ai-rhythm-${Date.now()}-${index}`,
+    selected: true,
+    title,
+    frequency,
+    scheduling_style: schedulingStyle,
+    fixed_days: Array.isArray(rhythm.fixed_days) ? rhythm.fixed_days : null,
+    preferred_days: Array.isArray(rhythm.preferred_days) ? rhythm.preferred_days : null,
+    fixed_dates: Array.isArray(rhythm.fixed_dates) ? rhythm.fixed_dates : null,
+    target_frequency_count: Number.isFinite(Number(rhythm.target_frequency_count))
+      ? Number(rhythm.target_frequency_count)
+      : null,
+    target_frequency_unit: rhythm.target_frequency_unit ?? null,
+    preferred_time: preferredTime,
+    scheduled_time: rhythm.scheduled_time ?? null,
+    estimated_minutes: Number.isFinite(estimated) && estimated > 0 ? Math.min(estimated, 480) : null,
+    auto_surface: rhythm.auto_surface !== false,
+    needs_breakdown: rhythm.needs_breakdown === true,
+    confidence: Number.isFinite(confidence) ? Math.max(0, Math.min(confidence, 1)) : 0.75,
+  };
+}
+
+function normalizeNaturalRoute(data) {
+  const tasks = Array.isArray(data?.tasks)
+    ? data.tasks
+        .filter((task) => String(task?.title ?? '').trim())
+        .map(normalizeBrainDumpTask)
+    : [];
+  const rhythms = Array.isArray(data?.rhythms)
+    ? data.rhythms.map(normalizeAiRhythm).filter(Boolean)
+    : [];
+
+  return {
+    input_type: data?.input_type ?? 'unknown',
+    needs_clarification: data?.needs_clarification === true,
+    suggested_destination: data?.suggested_destination ?? null,
+    message: data?.message ?? null,
+    tasks,
+    rhythms,
+    nudges: Array.isArray(data?.nudges) ? data.nudges : [],
+    suggested_alternative: data?.suggested_alternative ?? null,
+    confidence: data?.confidence ?? null,
+    used_ai: true,
+  };
+}
+
 function dueDateFromHint(hint) {
   const normalized = String(hint ?? '').toLowerCase();
   if (!normalized) return null;
@@ -238,9 +304,64 @@ export async function getBreakdownWithClaude(task, userProfile = {}, options = {
   }
 }
 
-export async function parseRhythmWithClaude() {
-  // TODO: Route natural-language rhythm parsing through a Supabase Edge Function.
-  return { ok: false, reasonType: 'not_implemented', message: 'AI rhythm parsing is not connected yet.' };
+export async function parseRhythmWithClaude(text, source = 'rhythm_nlp', options = {}) {
+  try {
+    if (__DEV__) {
+      console.log('[aiClient] calling parse-rhythm', {
+        premium: options.isPremium === true,
+        source,
+        textLength: String(text ?? '').length,
+      });
+    }
+
+    const request = supabase.functions.invoke('parse-rhythm', {
+      body: {
+        text,
+        user_id: options.userId,
+        is_premium: options.isPremium === true,
+        source,
+      },
+    });
+
+    const { data, error } = await Promise.race([request, timeout(AI_TIMEOUT_MS)]);
+
+    if (__DEV__) {
+      console.log('[aiClient] parse-rhythm response', {
+        hasData: Boolean(data),
+        hasError: Boolean(error),
+        errorType: data?.error_type ?? data?.reason_type ?? null,
+        taskCount: Array.isArray(data?.tasks) ? data.tasks.length : null,
+        rhythmCount: Array.isArray(data?.rhythms) ? data.rhythms.length : null,
+      });
+    }
+
+    if (error) {
+      throw error;
+    }
+
+    if (!data?.ok && data?.success !== true) {
+      return {
+        ok: false,
+        reasonType: data?.error_type ?? data?.reason_type ?? 'ai_unavailable',
+        message: data?.message ?? 'AI rhythm parsing is unavailable right now.',
+      };
+    }
+
+    return {
+      ok: true,
+      result: normalizeNaturalRoute(data),
+    };
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[ai-client] rhythm AI failed:', error?.message ?? error);
+    }
+
+    return {
+      ok: false,
+      reasonType: friendlyReason(error),
+      message: 'AI rhythm parsing is unavailable right now.',
+    };
+  }
 }
 
 export async function analyzeAttachmentWithClaude() {

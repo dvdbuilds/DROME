@@ -6,6 +6,14 @@ type AnthropicOptions = {
   temperature?: number;
 };
 
+type AnthropicContentOptions = {
+  model?: string;
+  system?: string;
+  content: unknown[];
+  max_tokens?: number;
+  temperature?: number;
+};
+
 const ANTHROPIC_MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
 const DEFAULT_FAST_MODEL = 'claude-haiku-4-5';
 const DEFAULT_SMART_MODEL = 'claude-sonnet-4-5';
@@ -19,6 +27,21 @@ export function getAnthropicModel(kind: 'fast' | 'smart' = 'fast') {
 }
 
 export async function callAnthropicText(options: AnthropicOptions) {
+  return callAnthropicContent({
+    model: options.model,
+    system: options.system,
+    content: [
+      {
+        type: 'text',
+        text: options.prompt,
+      },
+    ],
+    max_tokens: options.max_tokens,
+    temperature: options.temperature,
+  });
+}
+
+export async function callAnthropicContent(options: AnthropicContentOptions) {
   const apiKey = Deno.env.get('ANTHROPIC_API_KEY');
   if (!apiKey) {
     console.error('[anthropic] missing ANTHROPIC_API_KEY');
@@ -34,7 +57,7 @@ export async function callAnthropicText(options: AnthropicOptions) {
     messages: [
       {
         role: 'user',
-        content: options.prompt,
+        content: options.content,
       },
     ],
   };

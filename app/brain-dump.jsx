@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
+  InteractionManager,
   Linking,
   KeyboardAvoidingView,
   Modal,
@@ -29,7 +30,7 @@ import { trackEvent, trackFeatureOpened } from '@/utils/analytics';
 import {
   analyzeAttachmentForTasks,
   getFileSizeBucket,
-  mapAttachmentResultToTaskDrafts,
+  mapAttachmentResultToReviewDrafts,
   pickFile,
   pickImageFromCamera,
   pickImageFromGallery,
@@ -154,10 +155,45 @@ function emptyDraft() {
   };
 }
 
+function wait(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function waitForInteractions() {
+  return new Promise((resolve) => {
+    InteractionManager.runAfterInteractions(resolve);
+  });
+}
+
+function pickerErrorMessage(error) {
+  const message = String(error?.message ?? error ?? '').toLowerCase();
+  if (message.includes('different document picking in progress') || message.includes('picker')) {
+    return 'Another picker is already open. Try again.';
+  }
+  return 'Could not open that picker. Try again.';
+}
+
+function pickerKindErrorMessage(kind, error) {
+  const message = String(error?.message ?? error ?? '').toLowerCase();
+  if (message.includes('different document picking in progress')) {
+    return 'Another picker is already open. Try again.';
+  }
+  if (kind === 'photo') {
+    return "Photo picker couldn't open. Try again.";
+  }
+  if (kind === 'file') {
+    return "File picker couldn't open. Try again.";
+  }
+  return pickerErrorMessage(error);
+}
+
 export default function BrainDumpScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const inputRef = useRef(null);
+  const pickerInProgressRef = useRef(false);
   const { user } = useAuth();
 
   const [dumpText, setDumpText] = useState('');
@@ -819,38 +855,79 @@ export default function BrainDumpScreen() {
     setPermissionMessage(null);
     setMessage(null);
     if (await ensureAttachmentPremium()) {
+      if (__DEV__) {
+        console.log('[attachment] menu opened');
+      }
       setShowAttachmentSheet(true);
     }
   }
 
-  async function chooseGalleryAttachment() {
-    setShowAttachmentSheet(false);
-    trackEvent('attachment_dump_started', { source: 'gallery' });
+  async function openAttachmentPicker(kind) {
+    if (__DEV__) {
+      console.log('[attachment] option pressed', kind);
+    }
 
-    const currentPermission = await ImagePicker.getMediaLibraryPermissionsAsync();
-    const permission = currentPermission.granted
-      ? currentPermission
-      : await ImagePicker.requestMediaLibraryPermissionsAsync();
-
-    if (!permission.granted) {
-      trackEvent('attachment_dump_permission_denied', { source: 'gallery' });
-      setPermissionMessage('Photo access is needed to choose a dump.');
+    if (pickerInProgressRef.current) {
+      if (__DEV__) {
+        console.log('[attachment] picker already active, ignoring tap');
+      }
       return;
     }
 
-    const result = await pickImageFromGallery();
-    if (!result.cancelled && result.file) {
-      handleAttachmentSelected(result.file);
+    pickerInProgressRef.current = true;
+    if (__DEV__) {
+      console.log('[attachment] picker lock true');
+      console.log('[attachment] closing menu before picker');
     }
-  }
 
-  async function chooseFileAttachment() {
-    setShowAttachmentSheet(false);
-    trackEvent('attachment_dump_started', { source: 'file' });
+    try {
+      setShowAttachmentSheet(false);
+      setMessage(null);
+      setPermissionMessage(null);
+      await waitForInteractions();
+      await wait(200);
 
-    const result = await pickFile();
-    if (!result.cancelled && result.file) {
-      handleAttachmentSelected(result.file);
+      if (kind === 'photo') {
+        trackEvent('attachment_dump_started', { source: 'gallery' });
+        const currentPermission = await ImagePicker.getMediaLibraryPermissionsAsync();
+        const permission = currentPermission.granted
+          ? currentPermission
+          : await ImagePicker.requestMediaLibraryPermissionsAsync();
+
+        if (!permission.granted) {
+          trackEvent('attachment_dump_permission_denied', { source: 'gallery' });
+          setPermissionMessage('Photo access is needed to choose a dump.');
+          return;
+        }
+
+        const result = await pickImageFromGallery();
+        if (!result.cancelled && result.file) {
+          handleAttachmentSelected(result.file);
+        }
+        return;
+      }
+
+      if (kind === 'file') {
+        trackEvent('attachment_dump_started', { source: 'file' });
+        const result = await pickFile();
+        if (!result.cancelled && result.file) {
+          handleAttachmentSelected(result.file);
+        }
+      }
+    } catch (error) {
+      if (__DEV__) {
+        console.log('[attachment] picker error', { message: error?.message ?? String(error) });
+      }
+      setMessage(pickerKindErrorMessage(kind, error));
+      trackEvent('attachment_dump_failed', {
+        source: kind === 'photo' ? 'gallery' : 'file',
+        reason_type: 'picker_failed',
+      });
+    } finally {
+      pickerInProgressRef.current = false;
+      if (__DEV__) {
+        console.log('[attachment] picker lock false');
+      }
     }
   }
 
@@ -874,6 +951,12 @@ export default function BrainDumpScreen() {
   }
 
   async function analyzeSelectedAttachment() {
+    if (__DEV__) {
+      console.log('[attachment] analyze tapped');
+      console.log('[attachment] selected source', selectedAttachment?.source ?? null);
+      console.log('[attachment] has file', Boolean(selectedAttachment));
+    }
+
     if (!selectedAttachment || isAnalyzingAttachment) {
       return;
     }
@@ -886,7 +969,8 @@ export default function BrainDumpScreen() {
     });
 
     try {
-      const result = await analyzeAttachmentForTasks(selectedAttachment, user?.id);
+      const premium = await isPremium(user?.id);
+      const result = await analyzeAttachmentForTasks(selectedAttachment, user?.id, premium);
       if (!result.ok) {
         setSelectedAttachment(null);
         setMessage(result.message);
@@ -897,23 +981,25 @@ export default function BrainDumpScreen() {
         return;
       }
 
-      const extracted = mapAttachmentResultToTaskDrafts(result.result);
+      const extracted = mapAttachmentResultToReviewDrafts(result.result);
       trackEvent('attachment_dump_analyze_completed', {
         source: selectedAttachment.source,
         file_type: selectedAttachment.mimeType,
-        can_extract_tasks: result.result?.can_extract_tasks === true,
-        task_count: extracted.length,
+        can_extract_items: result.result?.can_extract_items === true,
+        can_extract_tasks: result.result?.can_extract_tasks === true || result.result?.can_extract_items === true,
+        task_count: extracted.tasks.length,
+        rhythm_count: extracted.rhythms.length,
       });
 
       setSelectedAttachment(null);
-      setDrafts(extracted);
-      setRhythmDrafts([]);
+      setDrafts(extracted.tasks);
+      setRhythmDrafts(extracted.rhythms);
       setDraftSource('attachment_dump');
       setAttachmentDraftSource(selectedAttachment.source);
       setRouteUsedAi(false);
       setRhythmReviewError(null);
       setMode('review');
-      setAttachmentEmptyState(extracted.length === 0);
+      setAttachmentEmptyState(extracted.tasks.length === 0 && extracted.rhythms.length === 0);
       setMessage(null);
     } finally {
       setIsAnalyzingAttachment(false);
@@ -990,7 +1076,9 @@ export default function BrainDumpScreen() {
       if (draftSource === 'attachment_dump') {
         trackEvent('attachment_dump_submitted', {
           source: attachmentDraftSource ?? 'file',
-          accepted_count: acceptedTasks.length,
+          accepted_count: acceptedTasks.length + acceptedRhythms.length,
+          accepted_task_count: acceptedTasks.length,
+          accepted_rhythm_count: acceptedRhythms.length,
           rejected_count: rejectedCount,
         });
       } else {
@@ -1496,11 +1584,17 @@ export default function BrainDumpScreen() {
             <Text style={stylesThemed.sheetCopy}>
               Choose a photo, screenshot, or file for DROME to analyze.
             </Text>
-            <Pressable style={stylesThemed.sheetOption} onPress={chooseGalleryAttachment}>
+            <Pressable
+              style={stylesThemed.sheetOption}
+              disabled={pickerInProgressRef.current}
+              onPress={() => openAttachmentPicker('photo')}>
               <Feather name="image" size={16} color={UI.blue2} />
               <Text style={stylesThemed.sheetOptionText}>Choose photo</Text>
             </Pressable>
-            <Pressable style={stylesThemed.sheetOption} onPress={chooseFileAttachment}>
+            <Pressable
+              style={stylesThemed.sheetOption}
+              disabled={pickerInProgressRef.current}
+              onPress={() => openAttachmentPicker('file')}>
               <Feather name="paperclip" size={16} color={UI.blue2} />
               <Text style={stylesThemed.sheetOptionText}>Choose file</Text>
             </Pressable>

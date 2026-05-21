@@ -20,6 +20,17 @@ Deploy natural input rhythm parsing:
 supabase functions deploy parse-rhythm
 ```
 
+Deploy Attachment Dump analysis:
+
+```sh
+supabase functions deploy analyze-attachment-dump
+```
+
+Attachment Dump supports image analysis through Anthropic vision when the
+function is deployed with `ANTHROPIC_API_KEY`. Plain text files are sent as
+text. PDF analysis currently returns a friendly unavailable response until
+server-side PDF text extraction is added.
+
 Brain Dump and Rhythm NLP share the same parsing/routing architecture, but
 their UX intent is different: Brain Dump can review mixed tasks and rhythms,
 while Rhythm NLP is for recurring commitments and redirects one-time items

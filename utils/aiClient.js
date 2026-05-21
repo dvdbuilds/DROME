@@ -365,8 +365,11 @@ export async function parseRhythmWithClaude(text, source = 'rhythm_nlp', options
 }
 
 export async function analyzeAttachmentWithClaude() {
-  // TODO: Route attachment analysis through analyze-attachment-dump Edge Function.
-  return { ok: false, reasonType: 'not_implemented', message: "Attachment analysis isn't connected yet." };
+  return {
+    ok: false,
+    reasonType: 'use_attachment_dump_helper',
+    message: "Attachment analysis isn't available right now.",
+  };
 }
 
 export async function transcribeVoiceDump() {

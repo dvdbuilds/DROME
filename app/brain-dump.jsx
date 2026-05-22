@@ -55,6 +55,7 @@ import { createRhythmFromDraft } from '@/utils/rhythmStore';
 import { isPremium } from '@/utils/subscription';
 import { getActiveQueue } from '@/utils/taskManager';
 import { createTasksFromDrafts } from '@/utils/taskStore';
+import { trackWorkActivity } from '@/utils/workPeriods';
 
 const UI = {
   bg: '#030508',
@@ -327,6 +328,7 @@ export default function BrainDumpScreen() {
   const [draftSource, setDraftSource] = useState('brain_dump');
   const [attachmentDraftSource, setAttachmentDraftSource] = useState(null);
   const [routeUsedAi, setRouteUsedAi] = useState(false);
+  const [routeUsedVoice, setRouteUsedVoice] = useState(false);
   const [rhythmReviewError, setRhythmReviewError] = useState(null);
   const [taskReviewError, setTaskReviewError] = useState(null);
   const [rhythmReviewErrorId, setRhythmReviewErrorId] = useState(null);
@@ -990,8 +992,9 @@ export default function BrainDumpScreen() {
     }
   }
 
-  async function processDump() {
-    if (!canProcess) return;
+  async function processDump(inputOverride = null, options = {}) {
+    const sourceText = String(inputOverride ?? dumpText).trim();
+    if (!sourceText || isProcessing) return;
 
     setIsProcessing(true);
     setMessage('Reading your dump...');
@@ -1005,12 +1008,12 @@ export default function BrainDumpScreen() {
           console.log('[brain-dump] AI route attempted', {
             premium,
             online: network.isConnected,
-            textLength: dumpText.length,
+            textLength: sourceText.length,
           });
         }
       }
 
-      const routed = await routeNaturalInput(dumpText, 'brain_dump', {
+      const routed = await routeNaturalInput(sourceText, 'brain_dump', {
         userId: user?.id,
         isPremium: premium,
         isOnline: Boolean(network.isConnected),
@@ -1033,6 +1036,7 @@ export default function BrainDumpScreen() {
       setDraftSource('brain_dump');
       setAttachmentDraftSource(null);
       setRouteUsedAi(routed.used_ai);
+      setRouteUsedVoice(options.usedVoice === true);
       setRhythmReviewError(null);
       setTaskReviewError(null);
       setRhythmReviewErrorId(null);
@@ -1046,11 +1050,14 @@ export default function BrainDumpScreen() {
           : routed.message,
       );
       setAttachmentEmptyState(false);
+      void trackWorkActivity('brain_dump_processed', {
+        userId: user?.id,
+      });
       trackEvent('brain_dump_processed', {
         task_count: reviewed.tasks.length,
         rhythm_count: reviewed.rhythms.length,
         used_ai: routed.used_ai,
-        used_voice: false,
+        used_voice: options.usedVoice === true,
       });
     } catch (error) {
       if (__DEV__) {
@@ -1470,7 +1477,7 @@ export default function BrainDumpScreen() {
           accepted_rhythm_count: acceptedRhythms.length,
           rejected_count: rejectedCount,
           used_ai: routeUsedAi,
-          used_voice: false,
+          used_voice: routeUsedVoice,
         });
       }
       if (network.isConnected) {
@@ -2315,9 +2322,12 @@ export default function BrainDumpScreen() {
       <VoiceInputSheet
         visible={showVoiceSheet}
         onClose={() => setShowVoiceSheet(false)}
+        userId={user?.id}
+        isPremiumUser
         onUseTranscript={(transcript) => {
           setDumpText((current) => `${current}${current.trim() ? '\n' : ''}${transcript}`.slice(0, MAX_DUMP_LENGTH));
           setMode('input');
+          void processDump(transcript, { usedVoice: true });
         }}
       />
       <Modal

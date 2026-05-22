@@ -5,6 +5,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   Platform,
   Pressable,
   ScrollView,
@@ -57,6 +58,7 @@ import {
   selectNextTask,
   skipTask,
 } from '@/utils/taskManager';
+import { restoreRecentWorkPeriods, trackWorkActivity } from '@/utils/workPeriods';
 
 const UI = {
   bg: '#030508',
@@ -198,6 +200,7 @@ export default function HomeScreen() {
   const [smartSelection, setSmartSelection] = useState(null);
   const [followUpSuggestion, setFollowUpSuggestion] = useState(null);
   const deferTimers = useRef(new Map());
+  const appStateRef = useRef(AppState.currentState);
   const sessionTrackedRef = useRef(false);
   const completedBreakdownTrackedRef = useRef(false);
   const breakdownTaskSignatureRef = useRef(null);
@@ -243,6 +246,24 @@ export default function HomeScreen() {
       console.log('[home] remainingCount:', remainingCount);
     }
   }, [activeTasks, currentTask, previewTasks, remainingCount]);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    void restoreRecentWorkPeriods(user.id);
+    void trackWorkActivity('app_opened', { userId: user.id });
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (!user?.id) return undefined;
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      const wasInactive = appStateRef.current !== 'active';
+      appStateRef.current = nextState;
+      if (nextState === 'active' && wasInactive) {
+        void trackWorkActivity('app_opened', { userId: user.id });
+      }
+    });
+    return () => subscription.remove();
+  }, [user?.id]);
 
   const loadQueue = useCallback(async () => {
     if (!user?.id) {
@@ -370,6 +391,14 @@ export default function HomeScreen() {
       if (!targetTask) {
         return;
       }
+
+      void trackWorkActivity(
+        options.variantType ? 'breakdown_variant_requested' : 'breakdown_opened',
+        {
+          userId: user?.id,
+          momentum: sessionState?.momentum,
+        },
+      );
 
       const normalizedTitleHash = hashText(normalizeTitle(targetTask.title));
       const taskSignature = {
@@ -521,6 +550,13 @@ export default function HomeScreen() {
         }
 
         if (action === 'complete') {
+          void trackWorkActivity(
+            currentTask.type === 'rhythm_instance' ? 'rhythm_completed' : 'task_completed',
+            {
+              userId: user.id,
+              momentum: result?.momentum,
+            },
+          );
           if (isBreakdownOpen && breakdownMeta) {
             void recordBreakdownFeedback(breakdownMeta, 'completed_after_shown');
           }
@@ -548,6 +584,10 @@ export default function HomeScreen() {
             }
           }
         } else {
+          void trackWorkActivity('task_skipped', {
+            userId: user.id,
+            momentum: result?.momentum,
+          });
           if (isBreakdownOpen && breakdownMeta) {
             void recordBreakdownFeedback(breakdownMeta, 'skipped_after_shown');
           }

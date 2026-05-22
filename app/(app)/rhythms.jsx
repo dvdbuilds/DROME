@@ -31,6 +31,7 @@ import {
 } from '@/utils/rhythmManager';
 import { createRhythmFromDraft } from '@/utils/rhythmStore';
 import { isPremium } from '@/utils/subscription';
+import { trackWorkActivity } from '@/utils/workPeriods';
 import { createTaskFromDraft } from '@/utils/taskStore';
 
 const UI = {
@@ -967,6 +968,7 @@ export default function RhythmsScreen() {
         was_due: timingState.state === 'due',
         was_overdue: timingState.state === 'overdue',
       });
+      void trackWorkActivity('rhythm_completed', { userId: user.id });
       if (updatedRhythm) {
         setRhythms((current) =>
           current.map((item) =>

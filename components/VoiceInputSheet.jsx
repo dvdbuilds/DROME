@@ -63,14 +63,31 @@ function normalizeMetering(metering) {
   return Math.max(0.04, Math.min(1, metering));
 }
 
-export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
+function durationBucket(seconds) {
+  if (seconds < 10) return 'under_10s';
+  if (seconds < 30) return '10_29s';
+  if (seconds < 60) return '30_59s';
+  if (seconds <= 120) return '60_120s';
+  return 'over_120s';
+}
+
+function transcriptLengthBucket(text) {
+  const length = String(text ?? '').length;
+  if (length < 40) return 'short';
+  if (length < 180) return 'medium';
+  return 'long';
+}
+
+export default function VoiceInputSheet({ visible, userId, isPremiumUser = false, onClose, onUseTranscript }) {
   const recorder = useAudioRecorder(RECORDING_OPTIONS);
   const recorderState = useAudioRecorderState(recorder, 180);
   const [isStarting, setIsStarting] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
   const [audioUri, setAudioUri] = useState(null);
   const [transcript, setTranscript] = useState('');
   const [statusMessage, setStatusMessage] = useState(null);
+  const [stoppedDurationSeconds, setStoppedDurationSeconds] = useState(0);
   const [waveformLevels, setWaveformLevels] = useState(() => Array(WAVEFORM_BAR_COUNT).fill(0.04));
   const [meteringUnavailable, setMeteringUnavailable] = useState(false);
   const startTimeRef = useRef(null);
@@ -207,26 +224,19 @@ export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
     try {
       await recorder.stop();
       const nextUri = getRecorderUri();
+      const stoppedSeconds = Math.max(0, Math.round(durationSeconds));
       safeSetState(setAudioUri, nextUri);
+      safeSetState(setStoppedDurationSeconds, stoppedSeconds);
+      safeSetState(
+        setStatusMessage,
+        nextUri ? null : "I couldn't read this recording. Try recording again.",
+      );
+      trackEvent('voice_dump_recording_stopped', {
+        duration_bucket: durationBucket(stoppedSeconds),
+      });
       trackEvent('brain_dump_voice_recording_stopped', {
         duration_seconds: durationSeconds,
       });
-
-      const nextTranscript = await transcribeVoiceDump(nextUri);
-      if (!isMountedRef.current || !visibleRef.current) {
-        return;
-      }
-
-      if (nextTranscript) {
-        safeSetState(setTranscript, nextTranscript);
-        safeSetState(setStatusMessage, null);
-      } else {
-        safeSetState(setTranscript, '');
-        safeSetState(setStatusMessage, "Voice transcription isn't connected yet.");
-        trackEvent('brain_dump_voice_transcription_unavailable', {
-          has_audio: Boolean(nextUri),
-        });
-      }
     } catch (error) {
       if (__DEV__) {
         console.warn('[voice-dump] stop failed:', error?.message ?? error);
@@ -249,6 +259,7 @@ export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
     safeSetState(setStatusMessage, null);
     safeSetState(setTranscript, '');
     safeSetState(setAudioUri, null);
+    safeSetState(setStoppedDurationSeconds, 0);
 
     try {
       await setAudioModeAsync({
@@ -265,6 +276,9 @@ export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
       recorder.record();
       startTimeRef.current = Date.now();
       startMetering();
+      trackEvent('voice_dump_started', {
+        source: 'brain_dump',
+      });
       trackEvent('brain_dump_voice_recording_started');
     } catch (error) {
       if (__DEV__) {
@@ -281,6 +295,66 @@ export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
     onClose?.();
   }, [cleanupRecording, onClose]);
 
+  const useRecording = useCallback(async () => {
+    if (!audioUri || isTranscribing) {
+      return;
+    }
+
+    if (stoppedDurationSeconds > 120) {
+      safeSetState(setStatusMessage, 'Keep Voice Dumps under 2 minutes for now.');
+      trackEvent('voice_dump_transcription_failed', {
+        reason_type: 'audio_too_long',
+        duration_bucket: durationBucket(stoppedDurationSeconds),
+      });
+      return;
+    }
+
+    if (stoppedDurationSeconds > 0 && stoppedDurationSeconds < 2) {
+      safeSetState(setStatusMessage, 'That recording was too short.');
+      trackEvent('voice_dump_transcription_failed', {
+        reason_type: 'too_short',
+        duration_bucket: durationBucket(stoppedDurationSeconds),
+      });
+      return;
+    }
+
+    safeSetState(setIsTranscribing, true);
+    safeSetState(setStatusMessage, 'Transcribing...');
+    trackEvent('voice_dump_transcription_started', {
+      duration_bucket: durationBucket(stoppedDurationSeconds),
+    });
+
+    const result = await transcribeVoiceDump(audioUri, {
+      userId,
+      isPremium: isPremiumUser,
+      durationSeconds: stoppedDurationSeconds,
+    });
+    if (!isMountedRef.current || !visibleRef.current) {
+      return;
+    }
+
+    safeSetState(setIsTranscribing, false);
+    if (!result.ok) {
+      safeSetState(setStatusMessage, result.message);
+      trackEvent('voice_dump_transcription_failed', {
+        reason_type: result.reasonType ?? 'unknown',
+        duration_bucket: durationBucket(stoppedDurationSeconds),
+      });
+      return;
+    }
+
+    safeSetState(setTranscript, result.transcript);
+    safeSetState(setStatusMessage, null);
+    trackEvent('voice_dump_transcription_completed', {
+      duration_bucket: durationBucket(stoppedDurationSeconds),
+      transcript_length_bucket: transcriptLengthBucket(result.transcript),
+    });
+    onUseTranscript?.(result.transcript, {
+      durationSeconds: stoppedDurationSeconds,
+    });
+    onClose?.();
+  }, [audioUri, isPremiumUser, isTranscribing, onClose, onUseTranscript, safeSetState, stoppedDurationSeconds, userId]);
+
   useEffect(() => {
     cleanupRecordingRef.current = cleanupRecording;
   }, [cleanupRecording]);
@@ -291,6 +365,8 @@ export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
       safeSetState(setStatusMessage, null);
       safeSetState(setTranscript, '');
       safeSetState(setAudioUri, null);
+      safeSetState(setStoppedDurationSeconds, 0);
+      safeSetState(setIsTranscribing, false);
     } else {
       clearMeteringInterval();
       void cleanupRecording();
@@ -311,9 +387,9 @@ export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
     [clearMeteringInterval],
   );
 
-  const canUseTranscript = transcript.trim().length > 0;
+  const hasRecording = Boolean(audioUri);
   const meteringLevel = normalizeMetering(recorderState?.metering);
-  const sheetTitle = useMemo(() => (isRecording ? 'Listening...' : 'Voice Dump'), [isRecording]);
+  const sheetTitle = useMemo(() => (isTranscribing ? 'Transcribing...' : isRecording ? 'Listening...' : 'Voice Dump'), [isRecording, isTranscribing]);
 
   return (
     <Modal animationType="slide" transparent visible={visible} onRequestClose={closeSheet}>
@@ -336,7 +412,7 @@ export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
           />
           <Text style={styles.timer}>{formatDuration(durationMillis)}</Text>
           <Text style={styles.helper}>
-            {audioUri ? 'Recording saved on this device for this session.' : 'Audio stays local in this MVP.'}
+            {audioUri ? 'Recording ready. Use it when you want DROME to transcribe it.' : 'Audio is only sent when you tap Use recording.'}
           </Text>
 
           {statusMessage ? <Text style={styles.status}>{statusMessage}</Text> : null}
@@ -344,16 +420,16 @@ export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
           <View style={styles.transcriptBox}>
             <Text style={styles.transcriptLabel}>Transcript</Text>
             <Text style={styles.transcriptText}>
-              {transcript || "Voice transcription isn't connected yet."}
+              {transcript || (audioUri ? 'Tap Use recording to transcribe.' : 'Stop a recording to transcribe it.')}
             </Text>
           </View>
 
           <View style={styles.controls}>
-            <Pressable style={styles.secondaryButton} onPress={closeSheet} disabled={isStarting || isStopping}>
+            <Pressable style={styles.secondaryButton} onPress={closeSheet} disabled={isStarting || isStopping || isTranscribing}>
               <Text style={styles.secondaryText}>Cancel</Text>
             </Pressable>
             {isRecording ? (
-              <Pressable style={styles.primaryButton} onPress={stopRecording} disabled={isStopping}>
+              <Pressable style={styles.primaryButton} onPress={stopRecording} disabled={isStopping || isTranscribing}>
                 {isStopping ? (
                   <ActivityIndicator color="#08111F" />
                 ) : (
@@ -361,31 +437,25 @@ export default function VoiceInputSheet({ visible, onClose, onUseTranscript }) {
                 )}
               </Pressable>
             ) : (
-              <Pressable style={styles.primaryButton} onPress={startRecording} disabled={isStarting}>
+              <Pressable style={styles.primaryButton} onPress={startRecording} disabled={isStarting || isTranscribing}>
                 {isStarting ? (
                   <ActivityIndicator color="#08111F" />
                 ) : (
-                  <Text style={styles.primaryText}>Record</Text>
+                  <Text style={styles.primaryText}>{audioUri ? 'Record again' : 'Record'}</Text>
                 )}
               </Pressable>
             )}
           </View>
 
           <Pressable
-            style={[styles.useButton, !canUseTranscript && styles.disabledButton]}
-            onPress={() => {
-              if (!canUseTranscript) {
-                trackEvent('brain_dump_voice_transcription_unavailable', {
-                  has_audio: Boolean(audioUri),
-                });
-                setStatusMessage("Voice transcription isn't connected yet.");
-                return;
-              }
-
-              onUseTranscript?.(transcript);
-              onClose?.();
-            }}>
-            <Text style={styles.useText}>Use transcript</Text>
+            style={[styles.useButton, (!hasRecording || isRecording || isTranscribing) && styles.disabledButton]}
+            disabled={!hasRecording || isRecording || isTranscribing}
+            onPress={useRecording}>
+            {isTranscribing ? (
+              <ActivityIndicator color={UI.blue2} />
+            ) : (
+              <Text style={styles.useText}>Use recording</Text>
+            )}
           </Pressable>
         </View>
       </View>

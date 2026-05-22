@@ -37,6 +37,7 @@ import {
   getActiveQueue,
   updateTask as updateTaskLocalFirst,
 } from '@/utils/taskManager';
+import { trackWorkActivity } from '@/utils/workPeriods';
 
 const UI = {
   bg: '#030508',
@@ -703,6 +704,7 @@ export default function TasksScreen() {
                     status: 'completed',
                     completed_at: new Date().toISOString(),
                   });
+                  void trackWorkActivity('task_completed', { userId: user?.id });
                   trackTaskCompleted(user?.id, task, {});
                 }}>
                 <Text style={stylesThemed.actionText}>Complete</Text>
@@ -710,10 +712,13 @@ export default function TasksScreen() {
               <Pressable
                 style={stylesThemed.action}
                 onPress={() =>
-                  updateTask(task.id, {
-                    status: 'archived',
-                    archived_at: new Date().toISOString(),
-                  })
+                  {
+                    void trackWorkActivity('task_skipped', { userId: user?.id });
+                    updateTask(task.id, {
+                      status: 'archived',
+                      archived_at: new Date().toISOString(),
+                    });
+                  }
                 }>
                 <Text style={stylesThemed.actionText}>Archive</Text>
               </Pressable>

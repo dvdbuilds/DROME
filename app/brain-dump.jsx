@@ -1,4 +1,5 @@
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
+import DateTimePicker from '@react-native-community/datetimepicker';
 import NetInfo from '@react-native-community/netinfo';
 import { useRouter } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -28,6 +29,18 @@ import VoiceInputSheet from '@/components/VoiceInputSheet';
 import { useAuth } from '@/utils/AuthContext';
 import { trackEvent, trackFeatureOpened } from '@/utils/analytics';
 import {
+  formatDateInput,
+  formatTimeInput,
+  getTodayDateString,
+  getTomorrowDateString,
+  isPastDate,
+  isPastDateTime,
+  isValidDateString,
+  isValidTimeString,
+  normalizeTaskDueDate,
+  parseTimeInput,
+} from '@/utils/dateTime';
+import {
   analyzeAttachmentForTasks,
   getFileSizeBucket,
   mapAttachmentResultToReviewDrafts,
@@ -37,8 +50,10 @@ import {
   validateAttachment,
 } from '@/utils/attachmentDump';
 import { routeNaturalInput } from '@/utils/naturalInputRouter';
+import { getRhythms } from '@/utils/rhythmManager';
 import { createRhythmFromDraft } from '@/utils/rhythmStore';
 import { isPremium } from '@/utils/subscription';
+import { getActiveQueue } from '@/utils/taskManager';
 import { createTasksFromDrafts } from '@/utils/taskStore';
 
 const UI = {
@@ -89,6 +104,12 @@ const DURATION_OPTIONS = [
   { label: '1 hour', value: 60 },
   { label: 'Custom', value: 'custom' },
 ];
+const TASK_DATE_OPTIONS = [
+  { label: 'No date', value: null },
+  { label: 'Today', value: getTodayDateString() },
+  { label: 'Tomorrow', value: getTomorrowDateString() },
+  { label: 'Custom', value: 'custom' },
+];
 
 function rhythmMeta(rhythm) {
   const days =
@@ -115,7 +136,7 @@ function rhythmMeta(rhythm) {
 
 function isValidTime(value) {
   if (!value) return true;
-  return /^([01]\d|2[0-3]):[0-5]\d$/.test(String(value));
+  return isValidTimeString(value);
 }
 
 function normalizeDurationOption(minutes) {
@@ -128,16 +149,29 @@ function nowId() {
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-function formatMeta(draft) {
-  return [
-    draft.category,
-    draft.importance === 'critical' ? 'high' : draft.importance === 'a_lot' ? 'medium' : 'low',
-    draft.estimated_minutes ? `${draft.estimated_minutes} min` : null,
-    draft.preferred_time && draft.preferred_time !== 'anytime' ? draft.preferred_time : null,
-    draft.due_date ? 'scheduled' : null,
-  ]
-    .filter(Boolean)
-    .join('  ');
+function summaryPillValues(values) {
+  return values.filter(Boolean).slice(0, 6);
+}
+
+function selectedSaveLabel(taskCount, rhythmCount) {
+  if (taskCount === 0 && rhythmCount === 0) return 'Select at least one item';
+  const taskPart = taskCount === 1 ? '1 task' : `${taskCount} tasks`;
+  const rhythmPart = rhythmCount === 1 ? '1 rhythm' : `${rhythmCount} rhythms`;
+  if (taskCount > 0 && rhythmCount > 0) return `Add ${taskPart} and ${rhythmPart} to DROME`;
+  if (taskCount > 0) return `Add ${taskPart} to DROME`;
+  return `Add ${rhythmPart} to DROME`;
+}
+
+function titleKey(value) {
+  return String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function itemNumber(items, id) {
+  const index = items.findIndex((item) => item.id === id);
+  return index >= 0 ? index + 1 : 1;
 }
 
 function emptyDraft() {
@@ -153,6 +187,59 @@ function emptyDraft() {
     due_date: null,
     due_time: null,
   };
+}
+
+function taskToRhythmDraft(task) {
+  return {
+    id: `moved-rhythm-${nowId()}`,
+    selected: task.selected !== false,
+    expanded: true,
+    needs_editing: true,
+    title: task.title ?? '',
+    frequency: 'weekly',
+    scheduling_style: 'flexible',
+    fixed_days: [],
+    fixed_dates: null,
+    preferred_days: null,
+    preferred_dates: null,
+    target_frequency_count: null,
+    target_frequency_unit: null,
+    preferred_time: task.preferred_time ?? 'anytime',
+    scheduled_time: null,
+    estimated_minutes: task.estimated_minutes ?? null,
+    duration_option: normalizeDurationOption(task.estimated_minutes),
+    auto_surface: true,
+    needs_breakdown: false,
+  };
+}
+
+function rhythmToTaskDraft(rhythm) {
+  return {
+    id: `moved-task-${nowId()}`,
+    selected: rhythm.selected !== false,
+    title: rhythm.title ?? '',
+    category: rhythm.category ?? 'focus',
+    importance: 'a_lot',
+    difficulty: '3',
+    estimated_minutes: rhythm.estimated_minutes ?? null,
+    duration_option: normalizeDurationOption(rhythm.estimated_minutes),
+    preferred_time: rhythm.preferred_time ?? 'anytime',
+    due_date: null,
+    due_time: null,
+  };
+}
+
+function dateDraftAsDate(value) {
+  const safe = isValidDateString(value) ? value : getTodayDateString();
+  return new Date(`${safe}T12:00:00`);
+}
+
+function timeDraftAsDate(value) {
+  const safe = isValidTimeString(value) ? value : '09:00';
+  const [hour, minute] = safe.split(':').map(Number);
+  const date = new Date();
+  date.setHours(hour, minute, 0, 0);
+  return date;
 }
 
 function wait(ms) {
@@ -219,15 +306,24 @@ export default function BrainDumpScreen() {
   const [attachmentDraftSource, setAttachmentDraftSource] = useState(null);
   const [routeUsedAi, setRouteUsedAi] = useState(false);
   const [rhythmReviewError, setRhythmReviewError] = useState(null);
+  const [taskReviewError, setTaskReviewError] = useState(null);
+  const [rhythmReviewErrorId, setRhythmReviewErrorId] = useState(null);
+  const [taskReviewErrorId, setTaskReviewErrorId] = useState(null);
+  const [taskDatePickerId, setTaskDatePickerId] = useState(null);
+  const [taskTimePickerId, setTaskTimePickerId] = useState(null);
+  const [rhythmTimePickerId, setRhythmTimePickerId] = useState(null);
+  const [pickerDraft, setPickerDraft] = useState('');
+  const [pickerError, setPickerError] = useState(null);
 
   const selectedTaskCount = drafts.filter((draft) => draft.selected && draft.title.trim()).length;
-  const selectedRhythmCount = rhythmDrafts.filter((draft) => draft.selected).length;
+  const selectedRhythmCount = rhythmDrafts.filter((draft) => draft.selected && draft.title.trim()).length;
   const selectedCount = selectedTaskCount + selectedRhythmCount;
   const rejectedTaskCount = drafts.filter((draft) => !draft.selected || !draft.title.trim()).length;
   const rejectedRhythmCount = rhythmDrafts.filter((draft) => !draft.selected || !draft.title.trim()).length;
   const rejectedCount = rejectedTaskCount + rejectedRhythmCount;
   const canProcess = dumpText.trim().length > 0 && !isProcessing;
   const canSave = selectedCount > 0 && !isSaving;
+  const saveLabel = selectedSaveLabel(selectedTaskCount, selectedRhythmCount);
 
   useEffect(() => {
     trackFeatureOpened('brain_dump');
@@ -490,6 +586,35 @@ export default function BrainDumpScreen() {
           alignItems: 'center',
           gap: 10,
         },
+        cardTitleWrap: {
+          flex: 1,
+          minHeight: 34,
+          justifyContent: 'center',
+        },
+        cardTitleText: {
+          fontFamily: TYPE.medium,
+          fontSize: 14,
+          fontWeight: '600',
+          color: UI.text,
+        },
+        summaryRow: {
+          flexDirection: 'row',
+          flexWrap: 'wrap',
+          gap: 6,
+          marginTop: 10,
+        },
+        summaryPill: {
+          overflow: 'hidden',
+          paddingHorizontal: 8,
+          paddingVertical: 4,
+          borderRadius: 999,
+          fontFamily: TYPE.sans,
+          fontSize: 10,
+          color: UI.muted,
+          backgroundColor: 'rgba(255, 255, 255, 0.045)',
+          borderWidth: 1,
+          borderColor: UI.border,
+        },
         check: {
           width: 24,
           height: 24,
@@ -593,6 +718,20 @@ export default function BrainDumpScreen() {
           lineHeight: 14,
           color: UI.blue2,
         },
+        duplicateText: {
+          alignSelf: 'flex-start',
+          marginTop: 8,
+          paddingHorizontal: 8,
+          paddingVertical: 4,
+          borderRadius: 999,
+          overflow: 'hidden',
+          fontFamily: TYPE.medium,
+          fontSize: 10,
+          color: UI.muted,
+          backgroundColor: 'rgba(255, 255, 255, 0.055)',
+          borderWidth: 1,
+          borderColor: UI.border,
+        },
         emptyPanel: {
           padding: 16,
           borderRadius: 18,
@@ -647,25 +786,56 @@ export default function BrainDumpScreen() {
   );
 
   function updateDraft(id, patch) {
+    setTaskReviewError(null);
+    setTaskReviewErrorId(null);
     setDrafts((items) => items.map((item) => (item.id === id ? { ...item, ...patch } : item)));
   }
 
   function updateRhythmDraft(id, patch) {
     setRhythmReviewError(null);
+    setRhythmReviewErrorId(null);
     setRhythmDrafts((items) => items.map((item) => (item.id === id ? { ...item, ...patch } : item)));
   }
 
   function removeDraft(id) {
+    setTaskReviewError(null);
+    setTaskReviewErrorId(null);
     setDrafts((items) => items.filter((item) => item.id !== id));
   }
 
   function removeRhythmDraft(id) {
     setRhythmReviewError(null);
+    setRhythmReviewErrorId(null);
     setRhythmDrafts((items) => items.filter((item) => item.id !== id));
+  }
+
+  function moveTaskToRhythm(id) {
+    setTaskReviewError(null);
+    setTaskReviewErrorId(null);
+    setRhythmReviewError(null);
+    setRhythmReviewErrorId(null);
+    const task = drafts.find((item) => item.id === id);
+    if (!task) return;
+    setDrafts((items) => items.filter((item) => item.id !== id));
+    setRhythmDrafts((items) => [taskToRhythmDraft(task), ...items]);
+    setMessage('Pick how often this should repeat.');
+  }
+
+  function moveRhythmToTask(id) {
+    setTaskReviewError(null);
+    setTaskReviewErrorId(null);
+    setRhythmReviewError(null);
+    setRhythmReviewErrorId(null);
+    const rhythm = rhythmDrafts.find((item) => item.id === id);
+    if (!rhythm) return;
+    setRhythmDrafts((items) => items.filter((item) => item.id !== id));
+    setDrafts((items) => [rhythmToTaskDraft(rhythm), ...items]);
+    setMessage(null);
   }
 
   function toggleRhythmDay(id, day) {
     setRhythmReviewError(null);
+    setRhythmReviewErrorId(null);
     setRhythmDrafts((items) =>
       items.map((item) => {
         if (item.id !== id) return item;
@@ -678,20 +848,75 @@ export default function BrainDumpScreen() {
     );
   }
 
+  function openTaskDraftDatePicker(draft) {
+    setPickerDraft(formatDateInput(draft.due_date) || getTodayDateString());
+    setPickerError(null);
+    setTaskDatePickerId(draft.id);
+  }
+
+  function openTaskDraftTimePicker(draft) {
+    setPickerDraft(parseTimeInput(draft.due_time) || '09:00');
+    setPickerError(null);
+    setTaskTimePickerId(draft.id);
+  }
+
+  function openRhythmDraftTimePicker(draft) {
+    setPickerDraft(parseTimeInput(draft.scheduled_time) || '09:00');
+    setPickerError(null);
+    setRhythmTimePickerId(draft.id);
+  }
+
+  function closeReviewPicker() {
+    setTaskDatePickerId(null);
+    setTaskTimePickerId(null);
+    setRhythmTimePickerId(null);
+    setPickerDraft('');
+    setPickerError(null);
+  }
+
   function validateRhythmDrafts(items) {
     for (const draft of items) {
       if (!draft.title.trim()) {
-        return 'Add a title for each selected rhythm.';
+        return { id: draft.id, message: `Rhythm ${itemNumber(rhythmDrafts, draft.id)} needs a title.` };
       }
       if (
         draft.frequency === 'weekly' &&
         draft.scheduling_style === 'fixed' &&
         (!Array.isArray(draft.fixed_days) || draft.fixed_days.length === 0)
       ) {
-        return 'Pick at least one day.';
+        return { id: draft.id, message: `Rhythm ${itemNumber(rhythmDrafts, draft.id)} needs at least one day.` };
       }
       if (draft.scheduled_time && !isValidTime(draft.scheduled_time)) {
-        return 'Use HH:MM for exact time.';
+        return { id: draft.id, message: `Rhythm ${itemNumber(rhythmDrafts, draft.id)} needs HH:MM for exact time.` };
+      }
+    }
+    return null;
+  }
+
+  function validateTaskDrafts(items) {
+    for (const draft of items) {
+      if (!draft.title.trim()) {
+        return { id: draft.id, message: `Task ${itemNumber(drafts, draft.id)} needs a title.` };
+      }
+      if (draft.due_date) {
+        const date = formatDateInput(draft.due_date);
+        if (!isValidDateString(date)) {
+          return { id: draft.id, message: `Task ${itemNumber(drafts, draft.id)} needs YYYY-MM-DD for due date.` };
+        }
+        if (isPastDate(date)) {
+          return { id: draft.id, message: `Task ${itemNumber(drafts, draft.id)} needs today or a future date.` };
+        }
+      }
+      if (draft.due_time) {
+        if (!isValidTimeString(draft.due_time)) {
+          return { id: draft.id, message: `Task ${itemNumber(drafts, draft.id)} needs HH:MM for exact time.` };
+        }
+        if (!draft.due_date) {
+          return { id: draft.id, message: `Task ${itemNumber(drafts, draft.id)} needs a date before exact time.` };
+        }
+        if (isPastDateTime(draft.due_date, draft.due_time)) {
+          return { id: draft.id, message: `Task ${itemNumber(drafts, draft.id)} needs a future time.` };
+        }
       }
     }
     return null;
@@ -702,6 +927,45 @@ export default function BrainDumpScreen() {
     setMode('review');
     setMessage(null);
     setAttachmentEmptyState(false);
+  }
+
+  async function annotateExistingDrafts(taskItems = [], rhythmItems = []) {
+    if (!user?.id) {
+      return { tasks: taskItems, rhythms: rhythmItems, hadDuplicates: false };
+    }
+
+    try {
+      const [queueItems, existingRhythms] = await Promise.all([
+        getActiveQueue(user.id).catch(() => []),
+        getRhythms(user.id).catch(() => []),
+      ]);
+      const taskTitles = new Set(
+        queueItems
+          .filter((item) => item.source !== 'rhythm' && item.type !== 'rhythm_instance')
+          .map((item) => titleKey(item.title))
+          .filter(Boolean),
+      );
+      const rhythmTitles = new Set(existingRhythms.map((item) => titleKey(item.title)).filter(Boolean));
+      let hadDuplicates = false;
+
+      const tasks = taskItems.map((item) => {
+        const exists = taskTitles.has(titleKey(item.title));
+        hadDuplicates = hadDuplicates || exists;
+        return exists ? { ...item, selected: false, already_exists: true } : item;
+      });
+      const rhythms = rhythmItems.map((item) => {
+        const exists = rhythmTitles.has(titleKey(item.title));
+        hadDuplicates = hadDuplicates || exists;
+        return exists ? { ...item, selected: false, already_exists: true } : item;
+      });
+
+      return { tasks, rhythms, hadDuplicates };
+    } catch (error) {
+      if (__DEV__) {
+        console.warn('[brain-dump] duplicate check skipped:', error?.message ?? error);
+      }
+      return { tasks: taskItems, rhythms: rhythmItems, hadDuplicates: false };
+    }
   }
 
   async function processDump() {
@@ -741,22 +1005,28 @@ export default function BrainDumpScreen() {
         });
       }
 
-      setDrafts(tasks);
-      setRhythmDrafts(rhythms);
+      const reviewed = await annotateExistingDrafts(tasks, rhythms);
+      setDrafts(reviewed.tasks);
+      setRhythmDrafts(reviewed.rhythms);
       setDraftSource('brain_dump');
       setAttachmentDraftSource(null);
       setRouteUsedAi(routed.used_ai);
       setRhythmReviewError(null);
+      setTaskReviewError(null);
+      setRhythmReviewErrorId(null);
+      setTaskReviewErrorId(null);
       setMode('review');
       setMessage(
-        premium && network.isConnected && !routed.used_ai
-          ? 'AI parsing is not available right now. I used the basic parser instead.'
+        reviewed.hadDuplicates
+          ? 'Some items may already exist in DROME.'
+          : premium && network.isConnected && !routed.used_ai
+          ? 'Review what DROME found.'
           : routed.message,
       );
       setAttachmentEmptyState(false);
       trackEvent('brain_dump_processed', {
-        task_count: tasks.length,
-        rhythm_count: rhythms.length,
+        task_count: reviewed.tasks.length,
+        rhythm_count: reviewed.rhythms.length,
         used_ai: routed.used_ai,
         used_voice: false,
       });
@@ -1007,25 +1277,29 @@ export default function BrainDumpScreen() {
       }
 
       const extracted = mapAttachmentResultToReviewDrafts(result.result);
+      const reviewed = await annotateExistingDrafts(extracted.tasks, extracted.rhythms);
       trackEvent('attachment_dump_analyze_completed', {
         source: selectedAttachment.source,
         file_type: selectedAttachment.mimeType,
         can_extract_items: result.result?.can_extract_items === true,
         can_extract_tasks: result.result?.can_extract_tasks === true || result.result?.can_extract_items === true,
-        task_count: extracted.tasks.length,
-        rhythm_count: extracted.rhythms.length,
+        task_count: reviewed.tasks.length,
+        rhythm_count: reviewed.rhythms.length,
       });
 
       setSelectedAttachment(null);
-      setDrafts(extracted.tasks);
-      setRhythmDrafts(extracted.rhythms);
+      setDrafts(reviewed.tasks);
+      setRhythmDrafts(reviewed.rhythms);
       setDraftSource('attachment_dump');
       setAttachmentDraftSource(selectedAttachment.source);
       setRouteUsedAi(false);
       setRhythmReviewError(null);
+      setTaskReviewError(null);
+      setRhythmReviewErrorId(null);
+      setTaskReviewErrorId(null);
       setMode('review');
-      setAttachmentEmptyState(extracted.tasks.length === 0 && extracted.rhythms.length === 0);
-      setMessage(null);
+      setAttachmentEmptyState(reviewed.tasks.length === 0 && reviewed.rhythms.length === 0);
+      setMessage(reviewed.hadDuplicates ? 'Some items may already exist in DROME.' : null);
     } catch (error) {
       if (__DEV__) {
         console.log('[attachment] analyze error', { message: error?.message ?? String(error) });
@@ -1057,7 +1331,7 @@ export default function BrainDumpScreen() {
         type: draft.estimated_minutes ? `estimate_${draft.estimated_minutes}` : null,
         estimated_minutes: draft.estimated_minutes ?? null,
         preferred_time: draft.preferred_time ?? 'anytime',
-        due_date: draft.due_date ?? null,
+        due_date: normalizeTaskDueDate(draft.due_date),
         due_time: draft.due_time ?? null,
         source: draftSource,
         status: 'active',
@@ -1085,10 +1359,19 @@ export default function BrainDumpScreen() {
         source: 'brain_dump',
       }));
 
+    const taskError = validateTaskDrafts(drafts.filter((draft) => draft.selected));
+    if (taskError) {
+      setTaskReviewError(taskError.message);
+      setTaskReviewErrorId(taskError.id);
+      setMessage(taskError.message);
+      return;
+    }
+
     const rhythmError = validateRhythmDrafts(rhythmDrafts.filter((draft) => draft.selected));
     if (rhythmError) {
-      setRhythmReviewError(rhythmError);
-      setMessage(rhythmError);
+      setRhythmReviewError(rhythmError.message);
+      setRhythmReviewErrorId(rhythmError.id);
+      setMessage(rhythmError.message);
       return;
     }
 
@@ -1229,6 +1512,9 @@ export default function BrainDumpScreen() {
               setAttachmentDraftSource(null);
               setRouteUsedAi(false);
               setRhythmReviewError(null);
+              setTaskReviewError(null);
+              setRhythmReviewErrorId(null);
+              setTaskReviewErrorId(null);
               setAttachmentEmptyState(false);
               setMode('input');
               setMessage(null);
@@ -1243,6 +1529,10 @@ export default function BrainDumpScreen() {
               onPress={() => {
                 setMode('input');
                 setMessage(null);
+                setTaskReviewError(null);
+                setRhythmReviewError(null);
+                setTaskReviewErrorId(null);
+                setRhythmReviewErrorId(null);
               }}
               disabled={isProcessing || isSaving}>
               <Text style={stylesThemed.secondaryText}>Edit dump</Text>
@@ -1261,6 +1551,7 @@ export default function BrainDumpScreen() {
                   <Text style={stylesThemed.sectionLink}>Add one</Text>
                 </Pressable>
               </View>
+              <Text style={stylesThemed.metaText}>Review what DROME found.</Text>
               {drafts.length > 0 ? <Text style={stylesThemed.metaText}>Tasks found</Text> : null}
               {drafts.map((draft) => (
                 <View key={draft.id} style={stylesThemed.draftCard}>
@@ -1268,21 +1559,48 @@ export default function BrainDumpScreen() {
                     <Pressable
                       accessibilityLabel={draft.selected ? 'Unselect task' : 'Select task'}
                       style={[stylesThemed.check, draft.selected && stylesThemed.checkOn]}
+                      disabled={draft.already_exists}
                       onPress={() => updateDraft(draft.id, { selected: !draft.selected })}>
                       {draft.selected ? <Feather name="check" size={13} color="#FFFFFF" /> : null}
                     </Pressable>
-                    <TextInput
-                      value={draft.title}
-                      onChangeText={(title) => updateDraft(draft.id, { title })}
-                      placeholder="Task title"
-                      placeholderTextColor={UI.faint}
-                      style={stylesThemed.draftInput}
-                    />
+                    <Pressable
+                      style={stylesThemed.cardTitleWrap}
+                      onPress={() => updateDraft(draft.id, { expanded: !draft.expanded })}>
+                      <Text style={stylesThemed.cardTitleText} numberOfLines={2}>
+                        {draft.title || 'Task title'}
+                      </Text>
+                    </Pressable>
+                    <Pressable hitSlop={10} onPress={() => updateDraft(draft.id, { expanded: !draft.expanded })}>
+                      <Feather name={draft.expanded ? 'chevron-up' : 'chevron-down'} size={16} color={UI.muted} />
+                    </Pressable>
                     <Pressable hitSlop={10} onPress={() => removeDraft(draft.id)}>
                       <Feather name="trash-2" size={16} color={UI.muted} />
                     </Pressable>
                   </View>
-                  <Text style={stylesThemed.metaText}>{formatMeta(draft)}</Text>
+                  <View style={stylesThemed.summaryRow}>
+                    {summaryPillValues([
+                      draft.category,
+                      draft.importance === 'critical' ? 'high' : draft.importance === 'a_lot' ? 'medium' : 'low',
+                      draft.estimated_minutes ? `${draft.estimated_minutes} min` : null,
+                      draft.due_date ? formatDateInput(draft.due_date) : null,
+                      draft.due_time,
+                      draft.preferred_time && draft.preferred_time !== 'anytime' ? draft.preferred_time : null,
+                    ]).map((value) => (
+                      <Text key={value} style={stylesThemed.summaryPill}>{value}</Text>
+                    ))}
+                  </View>
+                  {draft.already_exists ? (
+                    <Text style={stylesThemed.duplicateText}>Already in DROME</Text>
+                  ) : null}
+                  {!draft.expanded ? null : (
+                    <>
+                  <TextInput
+                    value={draft.title}
+                    onChangeText={(title) => updateDraft(draft.id, { title })}
+                    placeholder="Task title"
+                    placeholderTextColor={UI.faint}
+                    style={[stylesThemed.draftInput, { marginTop: 10 }]}
+                  />
                   <View style={stylesThemed.pillRow}>
                     {CATEGORIES.map((category) => {
                       const active = draft.category === category;
@@ -1318,6 +1636,147 @@ export default function BrainDumpScreen() {
                       );
                     })}
                   </View>
+                  <Text style={stylesThemed.rhythmFieldLabel}>Estimated duration</Text>
+                  <View style={stylesThemed.pillRow}>
+                    {DURATION_OPTIONS.map((option) => {
+                      const active = normalizeDurationOption(draft.estimated_minutes) === option.value;
+                      return (
+                        <Pressable
+                          key={option.value}
+                          style={[stylesThemed.pill, active && stylesThemed.pillOn]}
+                          onPress={() =>
+                            updateDraft(draft.id, {
+                              estimated_minutes: option.value === 'custom' ? draft.estimated_minutes : option.value,
+                              duration_option: option.value,
+                            })
+                          }>
+                          <Text style={[stylesThemed.pillText, active && stylesThemed.pillTextOn]}>
+                            {option.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                  {draft.duration_option === 'custom' ||
+                  normalizeDurationOption(draft.estimated_minutes) === 'custom' ? (
+                    <TextInput
+                      value={draft.estimated_minutes ? String(draft.estimated_minutes) : ''}
+                      onChangeText={(value) =>
+                        updateDraft(draft.id, {
+                          estimated_minutes: Number(value.replace(/[^0-9]/g, '')) || null,
+                          duration_option: 'custom',
+                        })
+                      }
+                      placeholder="Minutes"
+                      placeholderTextColor={UI.faint}
+                      keyboardType="number-pad"
+                      style={[stylesThemed.draftInput, stylesThemed.compactInput]}
+                    />
+                  ) : null}
+
+                  <Text style={stylesThemed.rhythmFieldLabel}>Preferred time</Text>
+                  <View style={stylesThemed.pillRow}>
+                    {RHYTHM_TIMES.map((time) => {
+                      const active = draft.preferred_time === time;
+                      return (
+                        <Pressable
+                          key={time}
+                          style={[stylesThemed.pill, active && stylesThemed.pillOn]}
+                          onPress={() => updateDraft(draft.id, { preferred_time: time })}>
+                          <Text style={[stylesThemed.pillText, active && stylesThemed.pillTextOn]}>
+                            {time}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+
+                  <Text style={stylesThemed.rhythmFieldLabel}>Due date</Text>
+                  <View style={stylesThemed.pillRow}>
+                    {TASK_DATE_OPTIONS.map((option) => {
+                      const active =
+                        option.value === 'custom'
+                          ? draft.show_custom_date
+                          : (draft.due_date ?? null) === option.value && !draft.show_custom_date;
+                      return (
+                        <Pressable
+                          key={option.label}
+                          style={[stylesThemed.pill, active && stylesThemed.pillOn]}
+                          onPress={() =>
+                            option.value === 'custom'
+                              ? updateDraft(draft.id, { show_custom_date: true, due_date: draft.due_date ?? '' })
+                              : updateDraft(draft.id, {
+                                  due_date: option.value,
+                                  due_time: option.value ? draft.due_time : null,
+                                  show_custom_date: false,
+                                })
+                          }>
+                          <Text style={[stylesThemed.pillText, active && stylesThemed.pillTextOn]}>
+                            {option.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                  <Pressable style={stylesThemed.rhythmEditButton} onPress={() => openTaskDraftDatePicker(draft)}>
+                    <Text style={stylesThemed.rhythmEditText}>
+                      {draft.due_date ? `Pick date: ${formatDateInput(draft.due_date)}` : 'Pick date'}
+                    </Text>
+                  </Pressable>
+                  {draft.show_custom_date ? (
+                    <TextInput
+                      value={draft.due_date ?? ''}
+                      onChangeText={(value) =>
+                        updateDraft(draft.id, {
+                          due_date: value.replace(/[^0-9-]/g, '').slice(0, 10),
+                          show_custom_date: true,
+                        })
+                      }
+                      placeholder="YYYY-MM-DD"
+                      placeholderTextColor={UI.faint}
+                      keyboardType="numbers-and-punctuation"
+                      style={[stylesThemed.draftInput, stylesThemed.compactInput]}
+                    />
+                  ) : null}
+
+                  <Text style={stylesThemed.rhythmFieldLabel}>Exact time</Text>
+                  <Pressable style={stylesThemed.rhythmEditButton} onPress={() => openTaskDraftTimePicker(draft)}>
+                    <Text style={stylesThemed.rhythmEditText}>
+                      {draft.due_time ? `Pick time: ${draft.due_time}` : 'Pick exact time'}
+                    </Text>
+                  </Pressable>
+                  {draft.show_time_fallback ? (
+                    <TextInput
+                      value={draft.due_time ?? ''}
+                      onChangeText={(value) =>
+                        updateDraft(draft.id, {
+                          due_time: formatTimeInput(value),
+                        })
+                      }
+                      placeholder="HH:MM"
+                      placeholderTextColor={UI.faint}
+                      keyboardType="numbers-and-punctuation"
+                      style={[stylesThemed.draftInput, stylesThemed.compactInput]}
+                    />
+                  ) : null}
+                  {taskReviewError &&
+                  draft.selected &&
+                  taskReviewErrorId === draft.id &&
+                  (!draft.title.trim() ||
+                    (draft.due_date &&
+                      (!isValidDateString(formatDateInput(draft.due_date)) ||
+                        isPastDate(formatDateInput(draft.due_date)))) ||
+                    (draft.due_time &&
+                      (!isValidTimeString(draft.due_time) ||
+                        !draft.due_date ||
+                        isPastDateTime(draft.due_date, draft.due_time)))) ? (
+                    <Text style={stylesThemed.inlineError}>{taskReviewError}</Text>
+                  ) : null}
+                  <Pressable style={stylesThemed.rhythmEditButton} onPress={() => moveTaskToRhythm(draft.id)}>
+                    <Text style={stylesThemed.rhythmEditText}>Move to Rhythms</Text>
+                  </Pressable>
+                    </>
+                  )}
                 </View>
               ))}
               {rhythmDrafts.length > 0 ? <Text style={stylesThemed.metaText}>Rhythms found</Text> : null}
@@ -1327,23 +1786,38 @@ export default function BrainDumpScreen() {
                     <Pressable
                       accessibilityLabel={draft.selected ? 'Unselect rhythm' : 'Select rhythm'}
                       style={[stylesThemed.check, draft.selected && stylesThemed.checkOn]}
+                      disabled={draft.already_exists}
                       onPress={() => updateRhythmDraft(draft.id, { selected: !draft.selected })}>
                       {draft.selected ? <Feather name="check" size={13} color="#FFFFFF" /> : null}
                     </Pressable>
-                    <TextInput
-                      value={draft.title}
-                      onChangeText={(title) => updateRhythmDraft(draft.id, { title })}
-                      placeholder="Rhythm title"
-                      placeholderTextColor={UI.faint}
-                      style={stylesThemed.draftInput}
-                    />
+                    <Pressable
+                      style={stylesThemed.cardTitleWrap}
+                      onPress={() => updateRhythmDraft(draft.id, { expanded: !draft.expanded })}>
+                      <Text style={stylesThemed.cardTitleText} numberOfLines={2}>
+                        {draft.title || 'Rhythm title'}
+                      </Text>
+                    </Pressable>
+                    <Pressable hitSlop={10} onPress={() => updateRhythmDraft(draft.id, { expanded: !draft.expanded })}>
+                      <Feather name={draft.expanded ? 'chevron-up' : 'chevron-down'} size={16} color={UI.muted} />
+                    </Pressable>
                     <Pressable hitSlop={10} onPress={() => removeRhythmDraft(draft.id)}>
                       <Feather name="trash-2" size={16} color={UI.muted} />
                     </Pressable>
                   </View>
-                  <Text style={stylesThemed.metaText}>{rhythmMeta(draft)}</Text>
+                  <View style={stylesThemed.summaryRow}>
+                    {summaryPillValues(rhythmMeta(draft).split('  ')).map((value) => (
+                      <Text key={value} style={stylesThemed.summaryPill}>{value}</Text>
+                    ))}
+                  </View>
+                  {draft.already_exists ? (
+                    <Text style={stylesThemed.duplicateText}>Already in DROME</Text>
+                  ) : null}
+                  {draft.needs_editing ? (
+                    <Text style={stylesThemed.metaText}>Pick how often this should repeat.</Text>
+                  ) : null}
                   {rhythmReviewError &&
                   draft.selected &&
+                  rhythmReviewErrorId === draft.id &&
                   ((draft.frequency === 'weekly' &&
                     draft.scheduling_style === 'fixed' &&
                     (!Array.isArray(draft.fixed_days) || draft.fixed_days.length === 0)) ||
@@ -1358,8 +1832,18 @@ export default function BrainDumpScreen() {
                       {draft.expanded ? 'Done editing' : 'Edit rhythm'}
                     </Text>
                   </Pressable>
+                  <Pressable style={stylesThemed.rhythmEditButton} onPress={() => moveRhythmToTask(draft.id)}>
+                    <Text style={stylesThemed.rhythmEditText}>Move to Tasks</Text>
+                  </Pressable>
                   {draft.expanded ? (
                     <View style={stylesThemed.rhythmEditor}>
+                      <TextInput
+                        value={draft.title}
+                        onChangeText={(title) => updateRhythmDraft(draft.id, { title })}
+                        placeholder="Rhythm title"
+                        placeholderTextColor={UI.faint}
+                        style={stylesThemed.draftInput}
+                      />
                       <Text style={stylesThemed.rhythmFieldLabel}>Frequency</Text>
                       <View style={stylesThemed.pillRow}>
                         {RHYTHM_FREQUENCIES.map((frequency) => {
@@ -1437,10 +1921,33 @@ export default function BrainDumpScreen() {
 
                       {draft.scheduling_style !== 'fixed' &&
                       (draft.target_frequency_count || draft.target_frequency_unit) ? (
-                        <Text style={stylesThemed.metaText}>
-                          Flexible target: {draft.target_frequency_count ?? 1}x per{' '}
-                          {draft.target_frequency_unit ?? (draft.frequency === 'monthly' ? 'month' : 'week')}
-                        </Text>
+                        <>
+                          <Text style={stylesThemed.rhythmFieldLabel}>Flexible target</Text>
+                          <View style={stylesThemed.pillRow}>
+                            {[1, 2, 3, 4, 5].map((count) => {
+                              const active = Number(draft.target_frequency_count ?? 1) === count;
+                              return (
+                                <Pressable
+                                  key={count}
+                                  style={[stylesThemed.pill, active && stylesThemed.pillOn]}
+                                  onPress={() =>
+                                    updateRhythmDraft(draft.id, {
+                                      target_frequency_count: count,
+                                      target_frequency_unit:
+                                        draft.target_frequency_unit ?? (draft.frequency === 'monthly' ? 'month' : 'week'),
+                                    })
+                                  }>
+                                  <Text style={[stylesThemed.pillText, active && stylesThemed.pillTextOn]}>
+                                    {count}x
+                                  </Text>
+                                </Pressable>
+                              );
+                            })}
+                          </View>
+                          <Text style={stylesThemed.metaText}>
+                            Per {draft.target_frequency_unit ?? (draft.frequency === 'monthly' ? 'month' : 'week')}
+                          </Text>
+                        </>
                       ) : null}
 
                       <Text style={stylesThemed.rhythmFieldLabel}>Preferred time</Text>
@@ -1481,19 +1988,28 @@ export default function BrainDumpScreen() {
                       </View>
                       {draft.show_exact_time || draft.scheduled_time ? (
                         <>
-                          <TextInput
-                            value={draft.scheduled_time ?? ''}
-                            onChangeText={(value) =>
-                              updateRhythmDraft(draft.id, {
-                                scheduled_time: value.replace(/[^0-9:]/g, '').slice(0, 5),
-                                show_exact_time: true,
-                              })
-                            }
-                            placeholder="HH:MM"
-                            placeholderTextColor={UI.faint}
-                            keyboardType="numbers-and-punctuation"
-                            style={[stylesThemed.draftInput, stylesThemed.compactInput]}
-                          />
+                          <Pressable
+                            style={stylesThemed.rhythmEditButton}
+                            onPress={() => openRhythmDraftTimePicker(draft)}>
+                            <Text style={stylesThemed.rhythmEditText}>
+                              {draft.scheduled_time ? `Pick time: ${draft.scheduled_time}` : 'Pick exact time'}
+                            </Text>
+                          </Pressable>
+                          {draft.show_time_fallback ? (
+                            <TextInput
+                              value={draft.scheduled_time ?? ''}
+                              onChangeText={(value) =>
+                                updateRhythmDraft(draft.id, {
+                                  scheduled_time: value.replace(/[^0-9:]/g, '').slice(0, 5),
+                                  show_exact_time: true,
+                                })
+                              }
+                              placeholder="HH:MM"
+                              placeholderTextColor={UI.faint}
+                              keyboardType="numbers-and-punctuation"
+                              style={[stylesThemed.draftInput, stylesThemed.compactInput]}
+                            />
+                          ) : null}
                           {draft.scheduled_time && !isValidTime(draft.scheduled_time) ? (
                             <Text style={stylesThemed.inlineError}>Use HH:MM for exact time.</Text>
                           ) : null}
@@ -1608,7 +2124,7 @@ export default function BrainDumpScreen() {
           ) : (
             <View style={stylesThemed.primaryContent}>
               <Text style={stylesThemed.primaryText}>
-                {mode === 'review' ? `Add ${selectedCount} items to DROME` : 'Process dump'}
+                {mode === 'review' ? saveLabel : 'Process dump'}
               </Text>
               <MaterialCommunityIcons name="creation" size={18} color="#08111F" />
             </View>
@@ -1749,6 +2265,129 @@ export default function BrainDumpScreen() {
           setMode('input');
         }}
       />
+      <Modal
+        animationType="slide"
+        transparent
+        visible={Boolean(taskDatePickerId)}
+        onRequestClose={closeReviewPicker}>
+        <Pressable style={stylesThemed.premiumBackdrop} onPress={closeReviewPicker}>
+          <Pressable style={stylesThemed.premiumSheet} onPress={(event) => event.stopPropagation()}>
+            <Text style={stylesThemed.sheetTitle}>Pick a date</Text>
+            <DateTimePicker
+              value={dateDraftAsDate(pickerDraft)}
+              mode="date"
+              display={Platform.OS === 'ios' ? 'inline' : 'calendar'}
+              minimumDate={new Date(`${getTodayDateString()}T00:00:00`)}
+              themeVariant="dark"
+              onChange={(event, selectedDate) => {
+                if (event.type === 'dismissed') return;
+                if (selectedDate) setPickerDraft(formatDateInput(selectedDate));
+              }}
+            />
+            {pickerError ? <Text style={stylesThemed.inlineError}>{pickerError}</Text> : null}
+            <TextInput
+              value={pickerDraft}
+              onChangeText={(value) => {
+                setPickerDraft(value.replace(/[^0-9-]/g, '').slice(0, 10));
+                setPickerError(null);
+              }}
+              placeholder="YYYY-MM-DD"
+              placeholderTextColor={UI.faint}
+              keyboardType="numbers-and-punctuation"
+              style={[stylesThemed.draftInput, stylesThemed.compactInput]}
+            />
+            <Pressable
+              style={[stylesThemed.secondaryButton, { marginTop: 12, backgroundColor: UI.cta }]}
+              onPress={() => {
+                if (!isValidDateString(pickerDraft)) {
+                  setPickerError('Use YYYY-MM-DD.');
+                  return;
+                }
+                if (isPastDate(pickerDraft)) {
+                  setPickerError('Pick today or a future date.');
+                  return;
+                }
+                updateDraft(taskDatePickerId, {
+                  due_date: normalizeTaskDueDate(pickerDraft),
+                  show_custom_date: false,
+                });
+                closeReviewPicker();
+              }}>
+              <Text style={[stylesThemed.secondaryText, { color: '#08111F' }]}>Use date</Text>
+            </Pressable>
+          </Pressable>
+        </Pressable>
+      </Modal>
+      <Modal
+        animationType="slide"
+        transparent
+        visible={Boolean(taskTimePickerId || rhythmTimePickerId)}
+        onRequestClose={closeReviewPicker}>
+        <Pressable style={stylesThemed.premiumBackdrop} onPress={closeReviewPicker}>
+          <Pressable style={stylesThemed.premiumSheet} onPress={(event) => event.stopPropagation()}>
+            <Text style={stylesThemed.sheetTitle}>Pick a time</Text>
+            <DateTimePicker
+              value={timeDraftAsDate(pickerDraft)}
+              mode="time"
+              display={Platform.OS === 'ios' ? 'spinner' : 'default'}
+              is24Hour
+              themeVariant="dark"
+              onChange={(event, selectedDate) => {
+                if (event.type === 'dismissed') return;
+                if (selectedDate) {
+                  setPickerDraft(
+                    `${String(selectedDate.getHours()).padStart(2, '0')}:${String(
+                      selectedDate.getMinutes(),
+                    ).padStart(2, '0')}`,
+                  );
+                }
+              }}
+            />
+            {pickerError ? <Text style={stylesThemed.inlineError}>{pickerError}</Text> : null}
+            <TextInput
+              value={pickerDraft}
+              onChangeText={(value) => {
+                setPickerDraft(formatTimeInput(value));
+                setPickerError(null);
+              }}
+              placeholder="HH:MM"
+              placeholderTextColor={UI.faint}
+              keyboardType="numbers-and-punctuation"
+              style={[stylesThemed.draftInput, stylesThemed.compactInput]}
+            />
+            <Pressable
+              style={[stylesThemed.secondaryButton, { marginTop: 12, backgroundColor: UI.cta }]}
+              onPress={() => {
+                if (!isValidTimeString(pickerDraft)) {
+                  setPickerError('Use HH:MM.');
+                  return;
+                }
+                if (taskTimePickerId) {
+                  const draft = drafts.find((item) => item.id === taskTimePickerId);
+                  if (!draft?.due_date) {
+                    setPickerError('Pick a date before exact time.');
+                    return;
+                  }
+                  if (isPastDateTime(draft.due_date, pickerDraft)) {
+                    setPickerError('Pick a future time.');
+                    return;
+                  }
+                  updateDraft(taskTimePickerId, { due_time: parseTimeInput(pickerDraft) });
+                }
+                if (rhythmTimePickerId) {
+                  updateRhythmDraft(rhythmTimePickerId, {
+                    scheduled_time: parseTimeInput(pickerDraft),
+                    show_exact_time: true,
+                    preferred_time: 'anytime',
+                  });
+                }
+                closeReviewPicker();
+              }}>
+              <Text style={[stylesThemed.secondaryText, { color: '#08111F' }]}>Use time</Text>
+            </Pressable>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }

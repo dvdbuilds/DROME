@@ -102,6 +102,7 @@ export default function TasksScreen() {
   const [dateDraft, setDateDraft] = useState('');
   const [timeDraft, setTimeDraft] = useState('');
   const [pickerError, setPickerError] = useState(null);
+  const [expandedTaskId, setExpandedTaskId] = useState(null);
 
   const fetchTasks = useCallback(async () => {
     if (!user?.id) {
@@ -183,6 +184,18 @@ export default function TasksScreen() {
     setTimePickerTaskId(task.id);
   }
 
+  function taskSummary(task) {
+    return [
+      task.status ?? 'active',
+      task.category,
+      task.importance === 'critical' ? 'high' : task.importance === 'a_lot' ? 'medium' : 'low',
+      task.estimated_minutes ? `${task.estimated_minutes} min` : null,
+      task.due_date ? formatDateInput(task.due_date) : null,
+      task.due_time,
+      task.preferred_time && task.preferred_time !== 'anytime' ? task.preferred_time : null,
+    ].filter(Boolean);
+  }
+
   function dateDraftAsDate() {
     const safe = isValidDateString(dateDraft) ? dateDraft : getTodayDateString();
     return new Date(`${safe}T12:00:00`);
@@ -253,6 +266,35 @@ export default function TasksScreen() {
           alignItems: 'center',
           gap: 8,
           marginBottom: 10,
+        },
+        titleButton: {
+          flex: 1,
+          minHeight: 38,
+          justifyContent: 'center',
+        },
+        taskTitle: {
+          fontFamily: TYPE.medium,
+          fontSize: 14,
+          fontWeight: '600',
+          color: UI.text,
+        },
+        summaryRow: {
+          flexDirection: 'row',
+          flexWrap: 'wrap',
+          gap: 7,
+          marginBottom: 10,
+        },
+        summaryPill: {
+          paddingHorizontal: 9,
+          paddingVertical: 5,
+          borderRadius: 999,
+          overflow: 'hidden',
+          fontFamily: TYPE.sans,
+          fontSize: 10,
+          color: UI.muted,
+          backgroundColor: 'rgba(255, 255, 255, 0.045)',
+          borderWidth: 1,
+          borderColor: UI.border,
         },
         input: {
           flex: 1,

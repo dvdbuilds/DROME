@@ -597,27 +597,52 @@ export async function getDueRhythms(userId) {
 export async function createRhythm(userId, rhythmData) {
   requireUser(userId);
 
+  const {
+    id,
+    local_id,
+    remote_id,
+    sync_status,
+    sync_error,
+    deleted_at,
+    last_sync_attempt_at,
+    ...rhythmFields
+  } = rhythmData ?? {};
+
   const payload = normalizeNullablePayload({
-    ...rhythmData,
+    ...rhythmFields,
     user_id: userId,
     status: 'active',
-    scheduling_style: rhythmData.scheduling_style ?? 'fixed',
-    target_frequency_count: rhythmData.target_frequency_count ?? 1,
-    preferred_time: rhythmData.preferred_time ?? 'anytime',
-    scheduled_time: rhythmData.scheduled_time ?? null,
+    scheduling_style: rhythmFields.scheduling_style ?? 'fixed',
+    target_frequency_count: rhythmFields.target_frequency_count ?? 1,
+    preferred_time: rhythmFields.preferred_time ?? 'anytime',
+    scheduled_time: rhythmFields.scheduled_time ?? null,
   });
   payload.period_started_at =
-    rhythmData.period_started_at ?? getPeriodStart(new Date(), payload.frequency).toISOString();
-  payload.period_completion_count = rhythmData.period_completion_count ?? 0;
-  payload.next_due_at = rhythmData.next_due_at ?? calculateInitialDue(payload, new Date());
+    rhythmFields.period_started_at ?? getPeriodStart(new Date(), payload.frequency).toISOString();
+  payload.period_completion_count = rhythmFields.period_completion_count ?? 0;
+  payload.next_due_at = rhythmFields.next_due_at ?? calculateInitialDue(payload, new Date());
 
   const local = await saveLocalItem(LOCAL_COLLECTIONS.rhythms, userId, payload, { prefix: 'rhythm' });
+  if (__DEV__) {
+    console.log('[sync] rhythm local save success', {
+      hasUserId: Boolean(userId),
+      source: payload.source ?? null,
+      localId: Boolean(local.local_id),
+      remoteId: Boolean(local.remote_id),
+    });
+  }
   await enqueueSyncOperation({
     type: 'create_rhythm',
     entity: 'rhythm',
     local_id: local.local_id,
     payload,
   });
+  if (__DEV__) {
+    console.log('[sync] rhythm create queued', {
+      source: payload.source ?? null,
+      localId: Boolean(local.local_id),
+    });
+  }
   void processSyncQueue();
 
   return materializeLocalItem(local);

@@ -22,7 +22,6 @@ import { routeNaturalInput } from '@/utils/naturalInputRouter';
 import {
   archiveRhythm,
   completeRhythm,
-  createRhythm,
   getPreferredTimeLabel,
   getRhythmDueKey,
   getRhythmTimingState,
@@ -30,8 +29,9 @@ import {
   getUrgencyLevel,
   updateRhythm,
 } from '@/utils/rhythmManager';
+import { createRhythmFromDraft } from '@/utils/rhythmStore';
 import { isPremium } from '@/utils/subscription';
-import { createTasks } from '@/utils/taskManager';
+import { createTaskFromDraft } from '@/utils/taskStore';
 
 const UI = {
   bg: '#030508',
@@ -764,7 +764,7 @@ export default function RhythmsScreen() {
     if (!task?.title || !user?.id) return;
     setIsSaving(true);
     try {
-      await createTasks(user.id, [
+      await createTaskFromDraft(
         {
           title: task.title,
           category: task.category ?? 'focus',
@@ -778,7 +778,8 @@ export default function RhythmsScreen() {
           status: 'active',
           is_actionable: true,
         },
-      ]);
+        { userId: user.id, source: 'rhythm_nlp_redirect' },
+      );
       resetEditSheetState();
     } catch (error) {
       if (__DEV__) console.warn('[rhythms] add NLP task failed:', error?.message ?? error);
@@ -927,7 +928,10 @@ export default function RhythmsScreen() {
       if (editingRhythm) {
         await updateRhythm(editingRhythm.id, user.id, payload);
       } else {
-        await createRhythm(user.id, payload);
+        await createRhythmFromDraft(payload, {
+          userId: user.id,
+          source: nlpPreview?.rhythms?.length ? 'natural_language' : 'manual',
+        });
         trackRhythmCreated(user.id, payload);
         if (nlpPreview?.rhythms?.length) {
           trackEvent('rhythm_nlp_saved', {

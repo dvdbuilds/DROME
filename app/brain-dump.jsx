@@ -37,9 +37,9 @@ import {
   validateAttachment,
 } from '@/utils/attachmentDump';
 import { routeNaturalInput } from '@/utils/naturalInputRouter';
-import { createRhythm } from '@/utils/rhythmManager';
+import { createRhythmFromDraft } from '@/utils/rhythmStore';
 import { isPremium } from '@/utils/subscription';
-import { createTasks } from '@/utils/taskManager';
+import { createTasksFromDrafts } from '@/utils/taskStore';
 
 const UI = {
   bg: '#030508',
@@ -180,6 +180,9 @@ function pickerKindErrorMessage(kind, error) {
   if (message.includes('different document picking in progress')) {
     return 'Another picker is already open. Try again.';
   }
+  if (kind === 'camera') {
+    return "Picker couldn't open. Try again.";
+  }
   if (kind === 'photo') {
     return "Photo picker couldn't open. Try again.";
   }
@@ -194,6 +197,7 @@ export default function BrainDumpScreen() {
   const insets = useSafeAreaInsets();
   const inputRef = useRef(null);
   const pickerInProgressRef = useRef(false);
+  const analyzingAttachmentRef = useRef(false);
   const { user } = useAuth();
 
   const [dumpText, setDumpText] = useState('');
@@ -208,6 +212,7 @@ export default function BrainDumpScreen() {
   const [showAttachmentSheet, setShowAttachmentSheet] = useState(false);
   const [selectedAttachment, setSelectedAttachment] = useState(null);
   const [isAnalyzingAttachment, setIsAnalyzingAttachment] = useState(false);
+  const [isPickerActive, setIsPickerActive] = useState(false);
   const [attachmentEmptyState, setAttachmentEmptyState] = useState(false);
   const [permissionMessage, setPermissionMessage] = useState(null);
   const [draftSource, setDraftSource] = useState('brain_dump');
@@ -827,31 +832,22 @@ export default function BrainDumpScreen() {
   }
 
   async function openCameraDump() {
-    setPermissionMessage(null);
-    setMessage(null);
+    if (__DEV__) {
+      console.log('[attachment] camera tapped');
+    }
     if (!(await ensureAttachmentPremium())) {
       return;
     }
-
-    trackEvent('attachment_dump_started', { source: 'camera' });
-    const currentPermission = await ImagePicker.getCameraPermissionsAsync();
-    const permission = currentPermission.granted
-      ? currentPermission
-      : await ImagePicker.requestCameraPermissionsAsync();
-
-    if (!permission.granted) {
-      trackEvent('attachment_dump_permission_denied', { source: 'camera' });
-      setPermissionMessage('Camera access is needed to capture a dump.');
-      return;
-    }
-
-    const result = await pickImageFromCamera();
-    if (!result.cancelled && result.file) {
-      handleAttachmentSelected(result.file);
-    }
+    await openAttachmentPicker('camera');
   }
 
   async function openAttachmentOptions() {
+    if (pickerInProgressRef.current) {
+      if (__DEV__) {
+        console.log('[attachment] picker already active, ignoring tap');
+      }
+      return;
+    }
     setPermissionMessage(null);
     setMessage(null);
     if (await ensureAttachmentPremium()) {
@@ -865,6 +861,8 @@ export default function BrainDumpScreen() {
   async function openAttachmentPicker(kind) {
     if (__DEV__) {
       console.log('[attachment] option pressed', kind);
+      if (kind === 'photo') console.log('[attachment] gallery tapped');
+      if (kind === 'file') console.log('[attachment] file tapped');
     }
 
     if (pickerInProgressRef.current) {
@@ -875,6 +873,7 @@ export default function BrainDumpScreen() {
     }
 
     pickerInProgressRef.current = true;
+    setIsPickerActive(true);
     if (__DEV__) {
       console.log('[attachment] picker lock true');
       console.log('[attachment] closing menu before picker');
@@ -886,6 +885,26 @@ export default function BrainDumpScreen() {
       setPermissionMessage(null);
       await waitForInteractions();
       await wait(200);
+
+      if (kind === 'camera') {
+        trackEvent('attachment_dump_started', { source: 'camera' });
+        const currentPermission = await ImagePicker.getCameraPermissionsAsync();
+        const permission = currentPermission.granted
+          ? currentPermission
+          : await ImagePicker.requestCameraPermissionsAsync();
+
+        if (!permission.granted) {
+          trackEvent('attachment_dump_permission_denied', { source: 'camera' });
+          setPermissionMessage('Camera access is needed to capture a dump.');
+          return;
+        }
+
+        const result = await pickImageFromCamera();
+        if (!result.cancelled && result.file) {
+          handleAttachmentSelected(result.file);
+        }
+        return;
+      }
 
       if (kind === 'photo') {
         trackEvent('attachment_dump_started', { source: 'gallery' });
@@ -916,15 +935,17 @@ export default function BrainDumpScreen() {
       }
     } catch (error) {
       if (__DEV__) {
+        console.log('[attachment] picker error message', error?.message ?? String(error));
         console.log('[attachment] picker error', { message: error?.message ?? String(error) });
       }
       setMessage(pickerKindErrorMessage(kind, error));
       trackEvent('attachment_dump_failed', {
-        source: kind === 'photo' ? 'gallery' : 'file',
+        source: kind === 'photo' ? 'gallery' : kind,
         reason_type: 'picker_failed',
       });
     } finally {
       pickerInProgressRef.current = false;
+      setIsPickerActive(false);
       if (__DEV__) {
         console.log('[attachment] picker lock false');
       }
@@ -957,10 +978,11 @@ export default function BrainDumpScreen() {
       console.log('[attachment] has file', Boolean(selectedAttachment));
     }
 
-    if (!selectedAttachment || isAnalyzingAttachment) {
+    if (!selectedAttachment || isAnalyzingAttachment || analyzingAttachmentRef.current) {
       return;
     }
 
+    analyzingAttachmentRef.current = true;
     setIsAnalyzingAttachment(true);
     setMessage(null);
     trackEvent('attachment_dump_analyze_started', {
@@ -970,6 +992,9 @@ export default function BrainDumpScreen() {
 
     try {
       const premium = await isPremium(user?.id);
+      if (__DEV__) {
+        console.log('[attachment] invoke analyze-attachment-dump');
+      }
       const result = await analyzeAttachmentForTasks(selectedAttachment, user?.id, premium);
       if (!result.ok) {
         setSelectedAttachment(null);
@@ -1001,7 +1026,17 @@ export default function BrainDumpScreen() {
       setMode('review');
       setAttachmentEmptyState(extracted.tasks.length === 0 && extracted.rhythms.length === 0);
       setMessage(null);
+    } catch (error) {
+      if (__DEV__) {
+        console.log('[attachment] analyze error', { message: error?.message ?? String(error) });
+      }
+      setMessage("Attachment analysis isn't available right now.");
+      trackEvent('attachment_dump_failed', {
+        source: selectedAttachment.source,
+        reason_type: 'analyze_failed',
+      });
     } finally {
+      analyzingAttachmentRef.current = false;
       setIsAnalyzingAttachment(false);
     }
   }
@@ -1067,10 +1102,17 @@ export default function BrainDumpScreen() {
 
     try {
       if (acceptedTasks.length > 0) {
-        await createTasks(user.id, acceptedTasks);
+        await createTasksFromDrafts(acceptedTasks, { userId: user.id, source: draftSource });
       }
       if (acceptedRhythms.length > 0) {
-        await Promise.all(acceptedRhythms.map((rhythm) => createRhythm(user.id, rhythm)));
+        await Promise.all(
+          acceptedRhythms.map((rhythm) =>
+            createRhythmFromDraft(rhythm, {
+              userId: user.id,
+              source: draftSource === 'attachment_dump' ? 'attachment_dump' : 'brain_dump',
+            }),
+          ),
+        );
       }
       const network = await NetInfo.fetch().catch(() => ({ isConnected: false }));
       if (draftSource === 'attachment_dump') {
@@ -1159,14 +1201,14 @@ export default function BrainDumpScreen() {
                 accessibilityLabel="Camera Dump"
                 style={stylesThemed.softIcon}
                 onPress={openCameraDump}
-                disabled={isProcessing || isSaving}>
+                disabled={isProcessing || isSaving || isPickerActive}>
                 <Feather name="camera" size={15} color={UI.muted} />
               </Pressable>
               <Pressable
                 accessibilityLabel="Attachment Dump"
                 style={stylesThemed.softIcon}
                 onPress={openAttachmentOptions}
-                disabled={isProcessing || isSaving}>
+                disabled={isProcessing || isSaving || isPickerActive}>
                 <Feather name="paperclip" size={15} color={UI.muted} />
               </Pressable>
             </View>
@@ -1586,14 +1628,14 @@ export default function BrainDumpScreen() {
             </Text>
             <Pressable
               style={stylesThemed.sheetOption}
-              disabled={pickerInProgressRef.current}
+              disabled={isPickerActive}
               onPress={() => openAttachmentPicker('photo')}>
               <Feather name="image" size={16} color={UI.blue2} />
               <Text style={stylesThemed.sheetOptionText}>Choose photo</Text>
             </Pressable>
             <Pressable
               style={stylesThemed.sheetOption}
-              disabled={pickerInProgressRef.current}
+              disabled={isPickerActive}
               onPress={() => openAttachmentPicker('file')}>
               <Feather name="paperclip" size={16} color={UI.blue2} />
               <Text style={stylesThemed.sheetOptionText}>Choose file</Text>

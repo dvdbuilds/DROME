@@ -80,12 +80,19 @@ function normalizeDocumentAsset(asset) {
 }
 
 export async function pickImageFromCamera() {
+  if (__DEV__) {
+    console.log('[attachment] opening camera');
+  }
   const result = await ImagePicker.launchCameraAsync({
     allowsEditing: false,
     quality: 0.85,
-    base64: true,
-    mediaTypes: ImagePicker.MediaTypeOptions.Images,
+    base64: false,
+    mediaTypes: ['images'],
   });
+
+  if (__DEV__) {
+    console.log('[attachment] camera result canceled', result.canceled === true);
+  }
 
   if (result.canceled) {
     return { cancelled: true, file: null };
@@ -101,11 +108,13 @@ export async function pickImageFromGallery() {
   const result = await ImagePicker.launchImageLibraryAsync({
     allowsEditing: false,
     quality: 0.9,
-    base64: true,
-    mediaTypes: ImagePicker.MediaTypeOptions.Images,
+    base64: false,
+    mediaTypes: ['images'],
+    legacy: true,
   });
 
   if (__DEV__) {
+    console.log('[attachment] gallery result canceled', result.canceled === true);
     console.log('[attachment] image picker result', {
       canceled: result.canceled === true,
       assetCount: Array.isArray(result.assets) ? result.assets.length : 0,
@@ -136,6 +145,7 @@ export async function pickFile() {
   });
 
   if (__DEV__) {
+    console.log('[attachment] document result canceled', result.canceled === true);
     console.log('[attachment] document picker result', {
       canceled: result.canceled === true,
       assetCount: Array.isArray(result.assets) ? result.assets.length : 0,
@@ -372,6 +382,7 @@ export async function analyzeAttachmentForTasks(file, userId, isPremiumUser = tr
     }
 
     if (__DEV__) {
+      console.log('[attachment] invoke analyze-attachment-dump');
       console.log('[attachment] invoking analyze-attachment-dump');
     }
 

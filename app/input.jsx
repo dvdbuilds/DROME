@@ -31,7 +31,7 @@ import {
   normalizeTaskDueDate,
   parseTimeInput,
 } from '@/utils/dateTime';
-import { createTasks } from '@/utils/taskManager';
+import { createTasksFromDrafts } from '@/utils/taskStore';
 
 const UI = {
   bg: '#030508',
@@ -298,7 +298,7 @@ export default function TaskInputScreen() {
     }));
 
     try {
-      await createTasks(user.id, rows);
+      await createTasksFromDrafts(rows, { userId: user.id, source: 'manual_input' });
       rows.forEach((task) => trackTaskCreated(user.id, task));
       setIsSaving(false);
       router.replace('/(app)');

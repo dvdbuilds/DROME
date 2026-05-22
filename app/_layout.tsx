@@ -13,7 +13,7 @@ import { initSentry } from '@/services/monitoring/sentry';
 import { AuthProvider, useAuth } from '@/utils/AuthContext';
 import { initNotificationListeners } from '@/utils/notifications';
 import { initRevenueCat } from '@/utils/subscription';
-import { initSyncListeners } from '@/utils/sync';
+import { initSyncListeners, restoreCloudData } from '@/utils/sync';
 import '@/utils/i18n';
 
 void SplashScreen.preventAutoHideAsync().catch((error) => {
@@ -69,6 +69,7 @@ function RootNavigator() {
     }
 
     void initRevenueCat(user.id);
+    void restoreCloudData(user.id);
   }, [isLoading, user?.id]);
 
   useEffect(() => {

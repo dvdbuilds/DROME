@@ -28,6 +28,7 @@ import { BREAKDOWN_VARIANTS, recordBreakdownFeedback } from '@/ai/breakdown';
 import { useAuth } from '@/utils/AuthContext';
 import { formatDisplayDate, formatDisplayTime } from '@/utils/dateTime';
 import { suggestFollowUpTask, shouldShowFollowUpSuggestion } from '@/utils/followUpSuggestions';
+import { createTaskFromDraft } from '@/utils/taskStore';
 import {
   trackBreakdownAbandoned,
   trackBreakdownCompleted,
@@ -45,7 +46,6 @@ import {
 import { getBreakdownSteps } from '@/utils/breakdown';
 import {
   completeTask,
-  createTasks,
   getExecutionQueue,
   getSessionState,
   getTaskDurationSignal,
@@ -626,7 +626,7 @@ export default function HomeScreen() {
   async function addFollowUpTask() {
     if (!followUpSuggestion?.title || !user?.id) return;
     try {
-      await createTasks(user.id, [
+      await createTaskFromDraft(
         {
           title: followUpSuggestion.title,
           category: 'focus',
@@ -636,7 +636,8 @@ export default function HomeScreen() {
           status: 'active',
           is_actionable: true,
         },
-      ]);
+        { userId: user.id, source: 'smart_follow_up' },
+      );
       trackEvent('smart_follow_up_added', {
         confidence_bucket: followUpSuggestion.confidence_bucket,
       });

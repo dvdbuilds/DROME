@@ -8,9 +8,11 @@ import {
   LOCAL_COLLECTIONS,
   enqueueSyncOperation,
   findLocalItem,
+  getLocalItems,
   getSyncQueue,
   markLocalFailed,
   markLocalSynced,
+  materializeLocalItem,
   saveLocalItem,
   updateSyncOperation,
   writeSyncQueue,
@@ -114,9 +116,206 @@ function stripLocalFields(payload = {}) {
   return clean;
 }
 
+function removeUndefinedFields(payload = {}) {
+  return Object.fromEntries(Object.entries(payload).filter(([, value]) => value !== undefined));
+}
+
+const RHYTHM_BROAD_TIMES = new Set(['anytime', 'morning', 'afternoon', 'evening', 'night']);
+const RHYTHM_TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/;
+
+function normalizeRhythmBroadTime(value) {
+  const normalized = String(value ?? '').trim().toLowerCase();
+  return RHYTHM_BROAD_TIMES.has(normalized) ? normalized : null;
+}
+
+function normalizeRhythmExactTime(value) {
+  const raw = String(value ?? '').trim();
+  const match = raw.match(RHYTHM_TIME_PATTERN);
+  if (!match) return null;
+  return `${match[1]}:${match[2]}${match[3] ? `:${match[3]}` : ''}`;
+}
+
+function sanitizeRhythmRemotePayload(payload = {}) {
+  const next = { ...payload };
+  let preferredTime = normalizeRhythmBroadTime(next.preferred_time) ?? 'anytime';
+  let scheduledTime = null;
+  const scheduledBroadTime = normalizeRhythmBroadTime(next.scheduled_time);
+  const scheduledExactTime = normalizeRhythmExactTime(next.scheduled_time);
+  const preferredExactTime = normalizeRhythmExactTime(next.preferred_time);
+
+  if (scheduledBroadTime) {
+    preferredTime = scheduledBroadTime;
+  } else if (scheduledExactTime) {
+    scheduledTime = scheduledExactTime;
+  } else if (next.scheduled_time) {
+    scheduledTime = null;
+  }
+
+  if (!scheduledTime && preferredExactTime) {
+    scheduledTime = preferredExactTime;
+    preferredTime = 'anytime';
+  }
+
+  next.preferred_time = preferredTime;
+  next.scheduled_time = scheduledTime;
+
+  if (__DEV__) {
+    console.log('[sync] rhythm final remote payload timing', {
+      preferred_time: next.preferred_time,
+      scheduled_time: next.scheduled_time,
+      scheduled_time_type: typeof next.scheduled_time,
+    });
+  }
+
+  return next;
+}
+
+function normalizePayloadForTable(table, payload = {}) {
+  if (table !== 'rhythms') {
+    return payload;
+  }
+
+  return sanitizeRhythmRemotePayload(payload);
+}
+
+function missingColumnName(error) {
+  const message = String(error?.message ?? error ?? '');
+  const match =
+    message.match(/'([^']+)' column/i) ??
+    message.match(/column "([^"]+)"/i) ??
+    message.match(/Could not find the '([^']+)'/i);
+  return match?.[1] ?? null;
+}
+
+async function insertWithOptionalColumnRetry(table, payload) {
+  let cleanPayload = removeUndefinedFields(normalizePayloadForTable(table, payload));
+  const droppedColumns = [];
+
+  for (let attempt = 0; attempt < 32; attempt += 1) {
+    if (__DEV__ && table === 'rhythms') {
+      console.log('[sync] rhythm remote insert start', {
+        table,
+        source: cleanPayload.source ?? null,
+        hasUserId: Boolean(cleanPayload.user_id),
+      });
+    }
+
+    const { data, error } = await supabase.from(table).insert(cleanPayload).select('*').single();
+    if (!error) {
+      if (__DEV__ && table === 'rhythms') {
+        console.log('[sync] rhythm remote insert success', {
+          source: cleanPayload.source ?? null,
+        });
+      }
+      return { data, error: null, droppedColumns };
+    }
+
+    if (__DEV__ && table === 'rhythms') {
+      console.warn('[sync] rhythm remote insert error code/message', {
+        code: error?.code ?? null,
+        message: error?.message ?? String(error),
+      });
+    }
+
+    const missing = missingColumnName(error);
+    if (!missing || !Object.prototype.hasOwnProperty.call(cleanPayload, missing)) {
+      return { data, error, droppedColumns };
+    }
+
+    cleanPayload = { ...cleanPayload };
+    delete cleanPayload[missing];
+    droppedColumns.push(missing);
+    if (__DEV__) {
+      console.warn('[sync] retrying insert without missing column:', {
+        table,
+        column: missing,
+      });
+    }
+  }
+
+  return {
+    data: null,
+    error: new Error(`Too many missing columns while syncing ${table}.`),
+    droppedColumns,
+  };
+}
+
+async function updateWithOptionalColumnRetry(table, payload, remoteId, userId) {
+  let cleanPayload = removeUndefinedFields(normalizePayloadForTable(table, payload));
+  const droppedColumns = [];
+
+  for (let attempt = 0; attempt < 32; attempt += 1) {
+    const { data, error } = await supabase
+      .from(table)
+      .update(cleanPayload)
+      .eq('id', remoteId)
+      .eq('user_id', userId)
+      .select('*')
+      .single();
+
+    if (!error) {
+      return { data, error: null, droppedColumns };
+    }
+
+    const missing = missingColumnName(error);
+    if (!missing || !Object.prototype.hasOwnProperty.call(cleanPayload, missing)) {
+      return { data, error, droppedColumns };
+    }
+
+    cleanPayload = { ...cleanPayload };
+    delete cleanPayload[missing];
+    droppedColumns.push(missing);
+    if (__DEV__) {
+      console.warn('[sync] retrying update without missing column:', {
+        table,
+        column: missing,
+      });
+    }
+  }
+
+  return {
+    data: null,
+    error: new Error(`Too many missing columns while syncing ${table}.`),
+    droppedColumns,
+  };
+}
+
+async function remoteRecordExists(table, remoteId, userId) {
+  if (!remoteId || !userId) return false;
+
+  const { data, error } = await supabase
+    .from(table)
+    .select('id')
+    .eq('id', remoteId)
+    .eq('user_id', userId)
+    .maybeSingle();
+
+  if (!error) {
+    if (__DEV__ && table === 'rhythms' && !data?.id) {
+      console.log('[sync] rhythm remote id not found; insert will run');
+    }
+    return Boolean(data?.id);
+  }
+
+  if (__DEV__) {
+    console.warn('[sync] remote id check failed; will retry create when safe:', {
+      table,
+      message: error?.message ?? String(error),
+    });
+  }
+  return false;
+}
+
 function shouldRetry(operation) {
   if (operation.status === 'synced' || operation.status === 'processing') {
     return false;
+  }
+
+  if (
+    operation.entity === 'rhythm' &&
+    String(operation.error ?? '').toLowerCase().includes('invalid input syntax for type time')
+  ) {
+    return true;
   }
 
   if (!operation.last_attempt_at || operation.status === 'pending') {
@@ -161,7 +360,11 @@ async function processRemoteCreate(operation) {
     return;
   }
 
-  if (local.remote_id) {
+  if (local.remote_id && (await remoteRecordExists(table, local.remote_id, local.user_id))) {
+    if (__DEV__ && operation.entity === 'rhythm') {
+      console.log('[sync] rhythm remote insert skipped; existing remote row found');
+    }
+    await markLocalSynced(collectionKey, local.local_id, local.remote_id, local.data);
     await updateSyncOperation(operation.id, {
       status: 'synced',
       remote_id: local.remote_id,
@@ -170,12 +373,13 @@ async function processRemoteCreate(operation) {
     return;
   }
 
-  const payload = stripLocalFields({
+  let payload = stripLocalFields({
     ...operation.payload,
     ...(local.data ?? {}),
     id: undefined,
   });
   delete payload.id;
+  payload = normalizePayloadForTable(table, payload);
 
   if (payload.user_id && payload.created_at) {
     let query = supabase.from(table).select('*').eq('user_id', payload.user_id);
@@ -203,12 +407,24 @@ async function processRemoteCreate(operation) {
     }
   }
 
-  const { data, error } = await supabase.from(table).insert(payload).select('*').single();
+  const { data, error } = await insertWithOptionalColumnRetry(table, payload);
   if (error) {
+    if (__DEV__) {
+      console.warn(`[sync] ${operation.entity} upsert failure`, {
+        entity: operation.entity,
+        source: payload.source ?? null,
+        message: error?.message ?? String(error),
+      });
+    }
     throw error;
   }
 
   await markLocalSynced(collectionKey, local.local_id, data.id, data);
+  if (__DEV__) {
+    console.log(`[sync] ${operation.entity} upsert success`, {
+      source: payload.source ?? null,
+    });
+  }
   await updateSyncOperation(operation.id, {
     status: 'synced',
     remote_id: data.id,
@@ -234,19 +450,20 @@ async function processRemoteUpdate(operation) {
     return;
   }
 
-  const payload = stripLocalFields({ ...(local.data ?? {}), ...(operation.payload ?? {}) });
+  let payload = stripLocalFields({ ...(local.data ?? {}), ...(operation.payload ?? {}) });
   delete payload.id;
   delete payload.user_id;
+  payload = normalizePayloadForTable(table, payload);
 
-  const { data, error } = await supabase
-    .from(table)
-    .update(payload)
-    .eq('id', remoteId)
-    .eq('user_id', local.user_id)
-    .select('*')
-    .single();
+  const { data, error } = await updateWithOptionalColumnRetry(table, payload, remoteId, local.user_id);
 
   if (error) {
+    if (__DEV__) {
+      console.warn('[sync] remote update failed', {
+        entity: operation.entity,
+        message: error?.message ?? String(error),
+      });
+    }
     throw error;
   }
 
@@ -324,7 +541,32 @@ async function processBrainDump(operation) {
   });
 }
 
+async function repairQueuedRhythmOperation(operation) {
+  if (operation.entity !== 'rhythm') {
+    return operation;
+  }
+
+  const repairedPayload = sanitizeRhythmRemotePayload(operation.payload ?? {});
+  const changed =
+    repairedPayload.preferred_time !== operation.payload?.preferred_time ||
+    repairedPayload.scheduled_time !== operation.payload?.scheduled_time;
+
+  if (changed) {
+    await updateSyncOperation(operation.id, { payload: repairedPayload });
+    if (__DEV__) {
+      console.log('[sync] repaired queued rhythm timing', {
+        preferred_time: repairedPayload.preferred_time,
+        hasScheduledTime: Boolean(repairedPayload.scheduled_time),
+      });
+    }
+    return { ...operation, payload: repairedPayload };
+  }
+
+  return operation;
+}
+
 async function processSyncOperation(operation) {
+  operation = await repairQueuedRhythmOperation(operation);
   const now = new Date().toISOString();
   await updateSyncOperation(operation.id, {
     status: 'processing',
@@ -585,6 +827,135 @@ export async function pruneSyncQueue() {
     return new Date(item.created_at ?? 0).getTime() >= cutoff;
   });
   await writeSyncQueue(nextQueue);
+}
+
+function remoteIsNewer(remote, local) {
+  const remoteUpdated = new Date(remote?.updated_at ?? remote?.created_at ?? 0).getTime();
+  const localData = materializeLocalItem(local);
+  const localUpdated = new Date(localData?.updated_at ?? local?.updated_at ?? localData?.created_at ?? 0).getTime();
+  return remoteUpdated >= localUpdated;
+}
+
+async function restoreCollectionFromSupabase({ userId, table, collectionKey, prefix }) {
+  const localItems = await getLocalItems(collectionKey, userId, { includeDeleted: true });
+  const { data, error } = await supabase.from(table).select('*').eq('user_id', userId);
+  if (error) {
+    throw error;
+  }
+
+  const localByRemote = new Map(
+    localItems
+      .filter((item) => item.remote_id || item.data?.id)
+      .map((item) => [item.remote_id ?? item.data?.id, item]),
+  );
+  let restored = 0;
+
+  for (const remote of data ?? []) {
+    const local = localByRemote.get(remote.id);
+    const localPending = local && local.sync_status !== 'synced';
+    if (localPending && !remoteIsNewer(remote, local)) {
+      continue;
+    }
+
+    if (!local || remoteIsNewer(remote, local)) {
+      await saveLocalItem(collectionKey, userId, remote, {
+        local_id: local?.local_id ?? remote.id,
+        remote_id: remote.id,
+        sync_status: 'synced',
+        prefix,
+      });
+      restored += 1;
+    }
+  }
+
+  return {
+    localCount: localItems.filter((item) => !item.deleted_at).length,
+    remoteCount: data?.length ?? 0,
+    restored,
+  };
+}
+
+async function requeuePendingLocalCreates({ userId, collectionKey, entity }) {
+  const localItems = await getLocalItems(collectionKey, userId, { includeDeleted: false });
+  let queued = 0;
+
+  for (const local of localItems) {
+    if (local.sync_status === 'synced') {
+      continue;
+    }
+
+    await enqueueSyncOperation({
+      type: `create_${entity}`,
+      entity,
+      local_id: local.local_id,
+      remote_id: local.remote_id ?? null,
+      payload: local.data ?? {},
+    });
+    queued += 1;
+  }
+
+  return queued;
+}
+
+export async function restoreCloudData(userId) {
+  if (!userId) return { ok: false, message: 'Missing user id.' };
+
+  try {
+    if (__DEV__) {
+      console.log('[sync] user id', userId);
+    }
+    const [tasks, rhythms] = await Promise.all([
+      restoreCollectionFromSupabase({
+        userId,
+        table: 'tasks',
+        collectionKey: LOCAL_COLLECTIONS.tasks,
+        prefix: 'task',
+      }),
+      restoreCollectionFromSupabase({
+        userId,
+        table: 'rhythms',
+        collectionKey: LOCAL_COLLECTIONS.rhythms,
+        prefix: 'rhythm',
+      }),
+    ]);
+
+    if (__DEV__) {
+      console.log('[sync] local task count', tasks.localCount);
+      console.log('[sync] remote task count', tasks.remoteCount);
+      console.log('[sync] local rhythm count', rhythms.localCount);
+      console.log('[sync] remote rhythm count', rhythms.remoteCount);
+      console.log('[sync] restored tasks count', tasks.restored);
+      console.log('[sync] restored rhythms count', rhythms.restored);
+      console.log('[sync] rhythm remote restored count', rhythms.restored);
+    }
+
+    const [queuedTasks, queuedRhythms] = await Promise.all([
+      requeuePendingLocalCreates({
+        userId,
+        collectionKey: LOCAL_COLLECTIONS.tasks,
+        entity: 'task',
+      }),
+      requeuePendingLocalCreates({
+        userId,
+        collectionKey: LOCAL_COLLECTIONS.rhythms,
+        entity: 'rhythm',
+      }),
+    ]);
+
+    if (__DEV__) {
+      console.log('[sync] requeued pending task creates', queuedTasks);
+      console.log('[sync] requeued pending rhythm creates', queuedRhythms);
+    }
+
+    void processSyncQueue();
+
+    return { ok: true, tasks, rhythms };
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[sync] restore cloud data failed:', error?.message ?? error);
+    }
+    return { ok: false, message: 'Could not restore cloud data.' };
+  }
 }
 
 async function runSync() {

@@ -24,7 +24,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useTheme } from '@/hooks/use-theme';
 import { getSmartNextTask } from '@/ai/selection';
-import { BREAKDOWN_VARIANTS, recordBreakdownFeedback } from '@/ai/breakdown';
+import {
+  BREAKDOWN_PROMPT_VERSION,
+  BREAKDOWN_VARIANTS,
+  normalizeTitle,
+  recordBreakdownFeedback,
+} from '@/ai/breakdown';
 import { useAuth } from '@/utils/AuthContext';
 import { formatDisplayDate, formatDisplayTime } from '@/utils/dateTime';
 import { suggestFollowUpTask, shouldShowFollowUpSuggestion } from '@/utils/followUpSuggestions';
@@ -128,6 +133,23 @@ function getTaskTitle(task) {
   return title || 'Untitled task';
 }
 
+function hashText(value) {
+  const input = String(value ?? '');
+  let hash = 0;
+  for (let index = 0; index < input.length; index += 1) {
+    hash = (hash * 31 + input.charCodeAt(index)) >>> 0;
+  }
+  return hash.toString(16);
+}
+
+function sameTaskIdentity(a, b) {
+  if (!a || !b) return false;
+  const ids = new Set([a.id, a.local_id, a.remote_id, a.task_id, a.rhythm_id].filter(Boolean).map(String));
+  return [b.id, b.local_id, b.remote_id, b.task_id, b.rhythm_id]
+    .filter(Boolean)
+    .some((id) => ids.has(String(id)));
+}
+
 function getTaskCategory(task) {
   if (task?.type === 'rhythm_instance') {
     return "TODAY'S RHYTHM";
@@ -178,6 +200,7 @@ export default function HomeScreen() {
   const deferTimers = useRef(new Map());
   const sessionTrackedRef = useRef(false);
   const completedBreakdownTrackedRef = useRef(false);
+  const breakdownTaskSignatureRef = useRef(null);
 
   const cardTranslateX = useSharedValue(0);
   const cardOpacity = useSharedValue(1);
@@ -316,12 +339,69 @@ export default function HomeScreen() {
     setIsAnimating(false);
   }, [cardOpacity, cardTranslateX]);
 
+  const getFreshTask = useCallback(
+    async (task) => {
+      if (!task || !user?.id) {
+        return task;
+      }
+
+      try {
+        const freshQueue = await getExecutionQueue(user.id, {
+          localOnly: true,
+          includeFutureRhythms: true,
+          session: sessionState,
+        });
+        return freshQueue.find((item) => sameTaskIdentity(item, task)) ?? task;
+      } catch (error) {
+        if (__DEV__) {
+          console.warn('[breakdown] fresh task lookup failed:', error?.message ?? error);
+        }
+        return task;
+      }
+    },
+    [sessionState, user?.id],
+  );
+
   const openBreakdown = useCallback(
     async (message = null, taskOverride = null, options = {}) => {
-      const targetTask = taskOverride ?? currentTask;
+      const initialTask = taskOverride ?? currentTask;
+      const targetTask = await getFreshTask(initialTask);
 
       if (!targetTask) {
         return;
+      }
+
+      const normalizedTitleHash = hashText(normalizeTitle(targetTask.title));
+      const taskSignature = {
+        taskId: targetTask.id,
+        titleHash: normalizedTitleHash,
+        updatedAt: targetTask.updated_at ?? targetTask.created_at ?? null,
+      };
+      const staleBreakdown =
+        breakdownTaskSignatureRef.current?.taskId === targetTask.id &&
+        breakdownTaskSignatureRef.current?.titleHash !== normalizedTitleHash;
+      const effectiveBreakdownMeta = staleBreakdown ? null : breakdownMeta;
+      const effectiveShownVariantIds = staleBreakdown ? [] : shownBreakdownVariantIds;
+      const effectivePreviousSteps = staleBreakdown
+        ? []
+        : breakdownSteps.map((step) => step.text).filter(Boolean);
+
+      if (__DEV__) {
+        console.log('[breakdown] requested for task id', targetTask.id);
+        console.log('[breakdown] requested task updated_at', taskSignature.updatedAt);
+        console.log('[breakdown] requested normalized title hash', normalizedTitleHash);
+        console.log('[breakdown] cache key', {
+          prompt_version: BREAKDOWN_PROMPT_VERSION,
+          variant_type: options.variantType ?? BREAKDOWN_VARIANTS.default,
+          title_hash: normalizedTitleHash,
+        });
+        console.log('[task-edit] cleared stale breakdown true/false', staleBreakdown);
+      }
+
+      if (staleBreakdown) {
+        setBreakdownSteps([]);
+        setBreakdownMeta(null);
+        setShownBreakdownVariantIds([]);
       }
 
       setBreakdownTaskId(targetTask.id);
@@ -334,7 +414,6 @@ export default function HomeScreen() {
       setBreakdownMessage(loadingMessage);
       setIsBreakdownLoading(true);
       completedBreakdownTrackedRef.current = false;
-      const previousSteps = breakdownSteps.map((step) => step.text).filter(Boolean);
       if (!options.variantType || options.variantType === BREAKDOWN_VARIANTS.default) {
         setShownBreakdownVariantIds([]);
       }
@@ -346,15 +425,15 @@ export default function HomeScreen() {
       });
 
       try {
-        if (options.feedbackType && breakdownMeta) {
-          void recordBreakdownFeedback(breakdownMeta, options.feedbackType);
+        if (options.feedbackType && effectiveBreakdownMeta) {
+          void recordBreakdownFeedback(effectiveBreakdownMeta, options.feedbackType);
         }
 
         const steps = await getBreakdownSteps(targetTask, profile, {
           variantType: options.variantType ?? BREAKDOWN_VARIANTS.default,
-          previousSteps,
-          currentVariantId: breakdownMeta?.id ?? null,
-          excludeVariantIds: shownBreakdownVariantIds,
+          previousSteps: effectivePreviousSteps,
+          currentVariantId: effectiveBreakdownMeta?.id ?? null,
+          excludeVariantIds: effectiveShownVariantIds,
           forceRegenerate: Boolean(options.forceRegenerate),
         });
         if (steps?.fallbackMessage) {
@@ -376,6 +455,7 @@ export default function HomeScreen() {
             completed: false,
           })),
         );
+        breakdownTaskSignatureRef.current = taskSignature;
       } catch (error) {
         if (__DEV__) {
           console.warn('[home] breakdown failed:', error?.message ?? error);
@@ -389,6 +469,7 @@ export default function HomeScreen() {
       breakdownMeta,
       breakdownSteps,
       currentTask,
+      getFreshTask,
       profile,
       sessionState?.momentum,
       shownBreakdownVariantIds,

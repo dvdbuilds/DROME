@@ -22,6 +22,11 @@ Rules:
 - Extract one-time tasks only when there is a clear non-recurring action.
 - Detect mixed inputs.
 - Detect multiple rhythms if user gives multiple.
+- If the user writes multiple recurring commitments in one sentence, split them into separate rhythms even if they are not separated by commas.
+- Do not merge multiple action verbs into one rhythm title.
+- If a title contains multiple unrelated actions like "workout read journal", that is probably a parsing error. Split it.
+- One recurrence phrase usually belongs to the action immediately before it.
+- Multiple recurrence phrases usually mean multiple rhythms.
 - Do not invent rhythms or tasks.
 - If input is vague, ask for clarification.
 - If frequency is too high for a rhythm, suggest a nudge.
@@ -66,7 +71,25 @@ Expected JSON:
   "nudges": [],
   "suggested_alternative": null | "nudge",
   "confidence": number
-}`;
+}
+
+Examples:
+Input: "workout every morning read every night journal every sunday"
+Correct rhythms:
+- workout, daily, preferred_time morning
+- read, daily, preferred_time night
+- journal, weekly, fixed_days ["sunday"]
+
+Input: "gym every monday wednesday friday study every night"
+Correct rhythms:
+- gym, weekly, fixed_days ["monday", "wednesday", "friday"]
+- study, daily, preferred_time night
+
+Input: "buy soap workout every morning read every night"
+Correct:
+- task: buy soap
+- rhythm: workout, daily, morning
+- rhythm: read, daily, night`;
 
 const DAY_NAMES: Record<string, number> = {
   sunday: 0,
@@ -112,6 +135,20 @@ function sanitizeText(input: unknown) {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, MAX_INPUT_LENGTH);
+}
+
+function countRecurrenceMarkers(text: string) {
+  return text.toLowerCase().match(
+    /\b(?:every\s+(?:morning|afternoon|evening|night|day|week|month|year|weekdays?|weekends?|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|daily|weekly|monthly|yearly|(?:\d+|once|twice|one|two|three|four|five|six|seven)\s+times?\s+a\s+(?:week|month))\b/g,
+  )?.length ?? 0;
+}
+
+function safeSegments(value: unknown) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((segment) => sanitizeText(segment))
+    .filter(Boolean)
+    .slice(0, 12);
 }
 
 function isFutureOrEmpty(timestamp: unknown) {
@@ -313,9 +350,12 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => null);
     console.log('[parse-rhythm] body parsed', Boolean(body));
     const text = sanitizeText(body?.text);
+    const detectedSegments = safeSegments(body?.detected_segments);
     const userId = String(body?.user_id ?? '');
     const source = body?.source === 'brain_dump' ? 'brain_dump' : 'rhythm_nlp';
     console.log('[parse-rhythm] text length', text.length);
+    console.log('[parse-rhythm] recurrence_marker_count', countRecurrenceMarkers(text));
+    console.log('[parse-rhythm] detected_segment_count', detectedSegments.length);
     console.log('[parse-rhythm] user_id exists', Boolean(userId));
     console.log('[parse-rhythm] source', source);
 
@@ -366,12 +406,19 @@ Deno.serve(async (req) => {
       }
     }
 
+    const segmentHint = detectedSegments.length > 1
+      ? `\nThe input appears to contain multiple recurring commitments. Detected segments:\n${detectedSegments
+          .map((segment, index) => `${index + 1}. ${segment}`)
+          .join('\n')}\nReturn one rhythm per segment. Do not merge them.\n`
+      : '';
+
     const prompt = `Classify and extract tasks/rhythms from this DROME natural input.
 
 Source: ${source}
 
 If the user says something like "drink water every 5 minutes", return input_type "nudge".
 If the input is vague, return input_type "too_vague" and no tasks/rhythms.
+${segmentHint}
 
 Input:
 """${text}"""`;

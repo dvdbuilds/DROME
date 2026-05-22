@@ -47,6 +47,40 @@ const MONTH_MAP = {
 };
 
 const TIME_WORDS = ['morning', 'afternoon', 'evening', 'night'];
+const WEEKDAY_WORDS = new Set(Object.keys(DAY_MAP));
+const RECURRENCE_SINGLE_WORDS = new Set([
+  'daily',
+  'weekly',
+  'monthly',
+  'yearly',
+]);
+const ACTION_WORDS = new Set([
+  'apply',
+  'book',
+  'buy',
+  'call',
+  'clean',
+  'cook',
+  'email',
+  'exercise',
+  'finish',
+  'gym',
+  'journal',
+  'meditate',
+  'plan',
+  'practice',
+  'read',
+  'reply',
+  'review',
+  'run',
+  'send',
+  'study',
+  'submit',
+  'walk',
+  'workout',
+  'work',
+  'write',
+]);
 const NUMBER_WORDS = {
   once: 1,
   one: 1,
@@ -78,9 +112,127 @@ function compactText(text) {
     .trim();
 }
 
+function getTokens(text) {
+  const tokens = [];
+  const regex = /[a-z0-9]+/gi;
+  let match;
+  while ((match = regex.exec(text)) !== null) {
+    tokens.push({
+      value: match[0].toLowerCase(),
+      start: match.index,
+      end: match.index + match[0].length,
+    });
+  }
+  return tokens;
+}
+
+function isRecurrenceMarkerAt(tokens, index) {
+  const token = tokens[index]?.value;
+  const next = tokens[index + 1]?.value;
+  const afterNext = tokens[index + 2]?.value;
+  if (!token) return null;
+
+  if (RECURRENCE_SINGLE_WORDS.has(token)) {
+    return { startIndex: index, endIndex: index };
+  }
+
+  if (token === 'every') {
+    if (['morning', 'afternoon', 'evening', 'night', 'day', 'week', 'month', 'year', 'weekday', 'weekdays', 'weekend', 'weekends'].includes(next)) {
+      return { startIndex: index, endIndex: index + 1 };
+    }
+    if (WEEKDAY_WORDS.has(next)) {
+      let endIndex = index + 1;
+      while (WEEKDAY_WORDS.has(tokens[endIndex + 1]?.value)) {
+        endIndex += 1;
+      }
+      return { startIndex: index, endIndex };
+    }
+  }
+
+  if (
+    (token === 'once' || token === 'twice' || /^\d+$/.test(token) || NUMBER_WORDS[token]) &&
+    next === 'times' &&
+    afterNext === 'a' &&
+    ['week', 'month'].includes(tokens[index + 3]?.value)
+  ) {
+    return { startIndex: index, endIndex: index + 3 };
+  }
+
+  return null;
+}
+
+function findSegmentStart(tokens, markerIndex, previousMarkerEndIndex) {
+  const lowerBound = Math.max(0, previousMarkerEndIndex + 1);
+  for (let index = markerIndex - 1; index >= lowerBound; index -= 1) {
+    if (ACTION_WORDS.has(tokens[index]?.value)) {
+      return index;
+    }
+  }
+  return lowerBound;
+}
+
+function detectRecurringSegmentMatches(text) {
+  const normalized = compactText(text);
+  if (!normalized) return [];
+
+  const tokens = getTokens(normalized);
+  const markers = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const marker = isRecurrenceMarkerAt(tokens, index);
+    if (marker) {
+      markers.push(marker);
+      index = marker.endIndex;
+    }
+  }
+
+  if (markers.length <= 1) {
+    return [];
+  }
+
+  const segments = [];
+  let previousMarkerEndIndex = -1;
+  markers.forEach((marker, markerPosition) => {
+    const startIndex = findSegmentStart(tokens, marker.startIndex, previousMarkerEndIndex);
+    const nextMarker = markers[markerPosition + 1];
+    const nextStartIndex = nextMarker
+      ? findSegmentStart(tokens, nextMarker.startIndex, marker.endIndex)
+      : tokens.length;
+    const endTokenIndex = nextStartIndex > marker.endIndex ? nextStartIndex - 1 : marker.endIndex;
+    const start = tokens[startIndex]?.start;
+    const end = tokens[endTokenIndex]?.end;
+
+    if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+      segments.push({
+        text: normalized.slice(start, end).trim().replace(/\s+\band$/i, '').trim(),
+        start,
+        end,
+        markerCount: 1,
+      });
+    }
+    previousMarkerEndIndex = marker.endIndex;
+  });
+
+  const seen = new Set();
+  return segments.filter((segment) => {
+    const key = segment.text.toLowerCase();
+    if (!segment.text || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+export function detectRecurringSegments(text) {
+  return detectRecurringSegmentMatches(text).map((segment) => segment.text);
+}
+
 export function splitMultipleRhythms(text) {
   const normalized = compactText(text);
   if (!normalized) return [];
+
+  const detected = detectRecurringSegments(normalized);
+  if (detected.length > 1) {
+    return detected;
+  }
 
   return normalized
     .split(/\n|;|,(?=\s*[a-z0-9])/i)
@@ -296,7 +448,8 @@ function makeRhythmDraft(text, index = 0) {
 }
 
 export function parseRhythmTextRuleBased(text) {
-  const parts = splitMultipleRhythms(text);
+  const segmentMatches = detectRecurringSegmentMatches(text);
+  const parts = segmentMatches.length > 1 ? segmentMatches.map((segment) => segment.text) : splitMultipleRhythms(text);
   const rhythms = [];
   const nudges = [];
 
@@ -309,7 +462,26 @@ export function parseRhythmTextRuleBased(text) {
     }
   });
 
-  const taskDrafts = extractTaskDrafts(text).filter((task) => {
+  let taskText = text;
+  if (segmentMatches.length > 1) {
+    const normalized = compactText(text);
+    let cursor = 0;
+    const leftovers = [];
+    segmentMatches
+      .sort((a, b) => a.start - b.start)
+      .forEach((segment) => {
+        if (segment.start > cursor) {
+          leftovers.push(normalized.slice(cursor, segment.start));
+        }
+        cursor = Math.max(cursor, segment.end);
+      });
+    if (cursor < normalized.length) {
+      leftovers.push(normalized.slice(cursor));
+    }
+    taskText = leftovers.join(' ').replace(/\s+\band\s+/gi, ' ');
+  }
+
+  const taskDrafts = extractTaskDrafts(taskText).filter((task) => {
     const normalizedTask = String(task.title ?? '').toLowerCase();
     if (/\b(every|daily|weekly|monthly|yearly|weekdays?|weekends?)\b/.test(normalizedTask)) {
       return false;

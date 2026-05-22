@@ -135,9 +135,19 @@ export default function TasksScreen() {
 
   async function updateTask(taskId, patch) {
     try {
-      updateLocalTask(taskId, patch);
-      await updateTaskLocalFirst(taskId, user.id, patch);
-      if (patch.status === 'completed' || patch.status === 'archived') {
+      const nextPatch = {
+        ...patch,
+        updated_at: patch.updated_at ?? new Date().toISOString(),
+      };
+      if (__DEV__) {
+        console.log('[task-edit] task updated', {
+          taskId,
+          changedFields: Object.keys(patch),
+        });
+      }
+      updateLocalTask(taskId, nextPatch);
+      await updateTaskLocalFirst(taskId, user.id, nextPatch);
+      if (nextPatch.status === 'completed' || nextPatch.status === 'archived') {
         setTasks((items) => items.filter((task) => task.id !== taskId));
       }
     } catch (error) {
@@ -270,9 +280,13 @@ export default function TasksScreen() {
         titleButton: {
           flex: 1,
           minHeight: 38,
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 8,
           justifyContent: 'center',
         },
         taskTitle: {
+          flex: 1,
           fontFamily: TYPE.medium,
           fontSize: 14,
           fontWeight: '600',
@@ -459,12 +473,20 @@ export default function TasksScreen() {
         tasks.map((task, index) => (
           <View key={task.id} style={stylesThemed.card}>
             <View style={stylesThemed.top}>
-              <TextInput
-                value={task.title}
-                onChangeText={(title) => updateLocalTask(task.id, { title })}
-                onEndEditing={() => updateTask(task.id, { title: task.title.trim() })}
-                style={stylesThemed.input}
-              />
+              <Pressable
+                style={stylesThemed.titleButton}
+                onPress={() =>
+                  setExpandedTaskId((current) => (current === task.id ? null : task.id))
+                }>
+                <Text style={stylesThemed.taskTitle} numberOfLines={2}>
+                  {task.title?.trim() || 'Untitled task'}
+                </Text>
+                <Feather
+                  name={expandedTaskId === task.id ? 'chevron-up' : 'chevron-down'}
+                  size={15}
+                  color={UI.muted}
+                />
+              </Pressable>
               <Pressable
                 style={stylesThemed.iconButton}
                 disabled={index === 0}
@@ -482,6 +504,27 @@ export default function TasksScreen() {
                 />
               </Pressable>
             </View>
+
+            <Pressable
+              style={stylesThemed.summaryRow}
+              onPress={() =>
+                setExpandedTaskId((current) => (current === task.id ? null : task.id))
+              }>
+              {taskSummary(task).map((value) => (
+                <Text key={`${task.id}-${value}`} style={stylesThemed.summaryPill}>
+                  {value}
+                </Text>
+              ))}
+            </Pressable>
+
+            {expandedTaskId === task.id ? (
+              <>
+                <TextInput
+                  value={task.title}
+                  onChangeText={(title) => updateLocalTask(task.id, { title })}
+                  onEndEditing={() => updateTask(task.id, { title: task.title.trim() })}
+                  style={[stylesThemed.input, { marginBottom: 10 }]}
+                />
 
             <View style={stylesThemed.row}>
               {CATEGORIES.map((category) => {
@@ -649,6 +692,8 @@ export default function TasksScreen() {
                 placeholderTextColor={UI.faint}
               />
             </View>
+              </>
+            ) : null}
 
             <View style={stylesThemed.actions}>
               <Pressable

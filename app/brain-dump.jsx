@@ -111,27 +111,32 @@ const TASK_DATE_OPTIONS = [
   { label: 'Custom', value: 'custom' },
 ];
 
+const WEEKDAY_LABELS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+function labelCase(value) {
+  const text = String(value ?? '').replace(/_/g, ' ').trim();
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : '';
+}
+
 function rhythmMeta(rhythm) {
   const days =
     rhythm.frequency === 'weekly' && Array.isArray(rhythm.fixed_days) && rhythm.fixed_days.length
       ? rhythm.fixed_days
-          .map((day) => WEEKDAYS.find((item) => item.value === day)?.label)
+          .map((day) => WEEKDAY_LABELS[day])
           .filter(Boolean)
           .join(', ')
       : null;
   return [
-    rhythm.frequency,
-    rhythm.scheduling_style === 'fixed' ? 'fixed' : 'flexible',
-    days,
     rhythm.target_frequency_count && rhythm.target_frequency_unit
-      ? `${rhythm.target_frequency_count}x / ${rhythm.target_frequency_unit}`
-      : null,
-    rhythm.preferred_time && rhythm.preferred_time !== 'anytime' ? rhythm.preferred_time : null,
+      ? `${rhythm.target_frequency_count}x/${rhythm.target_frequency_unit}`
+      : labelCase(rhythm.frequency),
+    days,
+    rhythm.preferred_time && rhythm.preferred_time !== 'anytime' ? labelCase(rhythm.preferred_time) : null,
     rhythm.scheduled_time,
     rhythm.estimated_minutes ? `${rhythm.estimated_minutes} min` : null,
   ]
     .filter(Boolean)
-    .join('  ');
+    .join(' • ');
 }
 
 function isValidTime(value) {
@@ -166,7 +171,24 @@ function titleKey(value) {
   return String(value ?? '')
     .trim()
     .toLowerCase()
+    .replace(/[.,!?;:'"()[\]{}-]/g, ' ')
     .replace(/\s+/g, ' ');
+}
+
+function rhythmDuplicateKey(rhythm = {}) {
+  const days = Array.isArray(rhythm.fixed_days) ? [...rhythm.fixed_days].sort((a, b) => a - b).join(',') : '';
+  const dates = Array.isArray(rhythm.fixed_dates) ? [...rhythm.fixed_dates].sort((a, b) => a - b).join(',') : '';
+  return [
+    titleKey(rhythm.title),
+    rhythm.frequency ?? 'daily',
+    rhythm.scheduling_style ?? 'flexible',
+    days,
+    dates,
+    rhythm.target_frequency_count ?? '',
+    rhythm.target_frequency_unit ?? '',
+    rhythm.preferred_time ?? 'anytime',
+    rhythm.scheduled_time ?? '',
+  ].join('|');
 }
 
 function itemNumber(items, id) {
@@ -945,7 +967,7 @@ export default function BrainDumpScreen() {
           .map((item) => titleKey(item.title))
           .filter(Boolean),
       );
-      const rhythmTitles = new Set(existingRhythms.map((item) => titleKey(item.title)).filter(Boolean));
+      const rhythmKeys = new Set(existingRhythms.map((item) => rhythmDuplicateKey(item)).filter(Boolean));
       let hadDuplicates = false;
 
       const tasks = taskItems.map((item) => {
@@ -954,7 +976,7 @@ export default function BrainDumpScreen() {
         return exists ? { ...item, selected: false, already_exists: true } : item;
       });
       const rhythms = rhythmItems.map((item) => {
-        const exists = rhythmTitles.has(titleKey(item.title));
+        const exists = rhythmKeys.has(rhythmDuplicateKey(item));
         hadDuplicates = hadDuplicates || exists;
         return exists ? { ...item, selected: false, already_exists: true } : item;
       });
@@ -1020,7 +1042,7 @@ export default function BrainDumpScreen() {
         reviewed.hadDuplicates
           ? 'Some items may already exist in DROME.'
           : premium && network.isConnected && !routed.used_ai
-          ? 'Review what DROME found.'
+          ? null
           : routed.message,
       );
       setAttachmentEmptyState(false);
@@ -1356,7 +1378,7 @@ export default function BrainDumpScreen() {
         estimated_minutes: draft.estimated_minutes ?? null,
         auto_surface: draft.auto_surface !== false,
         needs_breakdown: draft.needs_breakdown === true,
-        source: 'brain_dump',
+        source: draftSource === 'attachment_dump' ? 'attachment_dump' : 'brain_dump',
       }));
 
     const taskError = validateTaskDrafts(drafts.filter((draft) => draft.selected));
@@ -1384,18 +1406,51 @@ export default function BrainDumpScreen() {
     setMessage(null);
 
     try {
+      if (__DEV__) {
+        console.log('[review-save] selected task count', acceptedTasks.length);
+        console.log('[review-save] selected rhythm count', acceptedRhythms.length);
+      }
       if (acceptedTasks.length > 0) {
         await createTasksFromDrafts(acceptedTasks, { userId: user.id, source: draftSource });
       }
       if (acceptedRhythms.length > 0) {
-        await Promise.all(
-          acceptedRhythms.map((rhythm) =>
-            createRhythmFromDraft(rhythm, {
+        const rhythmResults = [];
+        for (let index = 0; index < acceptedRhythms.length; index += 1) {
+          if (__DEV__) {
+            console.log('[review-save] saving rhythm index/count', {
+              index: index + 1,
+              count: acceptedRhythms.length,
+            });
+          }
+          try {
+            const saved = await createRhythmFromDraft(acceptedRhythms[index], {
               userId: user.id,
               source: draftSource === 'attachment_dump' ? 'attachment_dump' : 'brain_dump',
-            }),
-          ),
-        );
+            });
+            rhythmResults.push({ status: 'fulfilled', value: saved });
+            if (__DEV__) {
+              console.log('[review-save] rhythm saved local true/false remoteQueuedOrSaved true/false', {
+                local: Boolean(saved),
+                remoteQueuedOrSaved: true,
+              });
+            }
+          } catch (error) {
+            rhythmResults.push({ status: 'rejected', reason: error });
+            if (__DEV__) {
+              console.warn('[review-save] rhythm save failed', {
+                index: index + 1,
+                message: error?.message ?? String(error),
+              });
+            }
+          }
+        }
+        const failures = rhythmResults.filter((result) => result.status === 'rejected');
+        if (__DEV__) {
+          console.log('[review-save] rhythm save failures count', failures.length);
+        }
+        if (failures.length > 0) {
+          throw new Error(`${failures.length} rhythm${failures.length === 1 ? '' : 's'} could not be saved.`);
+        }
       }
       const network = await NetInfo.fetch().catch(() => ({ isConnected: false }));
       if (draftSource === 'attachment_dump') {
@@ -1805,7 +1860,7 @@ export default function BrainDumpScreen() {
                     </Pressable>
                   </View>
                   <View style={stylesThemed.summaryRow}>
-                    {summaryPillValues(rhythmMeta(draft).split('  ')).map((value) => (
+                    {summaryPillValues(rhythmMeta(draft).split(' • ')).map((value) => (
                       <Text key={value} style={stylesThemed.summaryPill}>{value}</Text>
                     ))}
                   </View>

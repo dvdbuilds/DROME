@@ -1,7 +1,10 @@
 import { trackEvent } from './analytics';
 import { extractTaskDrafts } from './brainDump';
 import { parseRhythmWithClaude } from './aiClient';
-import { parseRhythmTextRuleBased } from './rhythmParser';
+import {
+  detectRecurringSegments,
+  parseRhythmTextRuleBased,
+} from './rhythmParser';
 
 const VALID_TYPES = new Set([
   'one_time_task',
@@ -12,6 +15,86 @@ const VALID_TYPES = new Set([
   'too_vague',
   'unknown',
 ]);
+
+function countRecurrenceMarkers(text) {
+  const matches = String(text ?? '').toLowerCase().match(
+    /\b(?:every\s+(?:morning|afternoon|evening|night|day|week|month|year|weekdays?|weekends?|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|daily|weekly|monthly|yearly|(?:\d+|once|twice|one|two|three|four|five|six|seven)\s+times?\s+a\s+(?:week|month))\b/g,
+  );
+  return matches?.length ?? 0;
+}
+
+function titleLooksMerged(title, originalText) {
+  const normalizedTitle = String(title ?? '').toLowerCase();
+  const normalizedOriginal = String(originalText ?? '').toLowerCase();
+  const actionWords = [
+    'workout',
+    'gym',
+    'read',
+    'journal',
+    'study',
+    'clean',
+    'write',
+    'call',
+    'email',
+    'buy',
+    'run',
+    'walk',
+    'meditate',
+  ];
+  const hits = actionWords.filter(
+    (word) =>
+      new RegExp(`\\b${word}\\b`).test(normalizedTitle) &&
+      new RegExp(`\\b${word}\\b`).test(normalizedOriginal),
+  );
+  return hits.length >= 2;
+}
+
+export function validateAndRepairNaturalInputResult(originalText, parsedResult, source) {
+  const segments = detectRecurringSegments(originalText);
+  const markerCount = countRecurrenceMarkers(originalText);
+  const rhythms = Array.isArray(parsedResult?.rhythms) ? parsedResult.rhythms : [];
+  const suspiciousMergedRhythm =
+    markerCount >= 2 &&
+    (rhythms.length < segments.length ||
+      rhythms.some((rhythm) => titleLooksMerged(rhythm.title, originalText)) ||
+      (rhythms.length === 1 &&
+        rhythms[0]?.preferred_time &&
+        rhythms[0].preferred_time !== 'anytime' &&
+        Array.isArray(rhythms[0]?.fixed_days) &&
+        rhythms[0].fixed_days.length > 0));
+
+  if (!suspiciousMergedRhythm) {
+    return {
+      ...parsedResult,
+      repair_used: parsedResult?.repair_used === true,
+      detected_segment_count: segments.length,
+      recurrence_marker_count: markerCount,
+    };
+  }
+
+  const repaired = parseRhythmTextRuleBased(originalText);
+  if ((repaired.rhythms?.length ?? 0) >= Math.max(2, segments.length)) {
+    return {
+      ...repaired,
+      used_ai: false,
+      fallback_used: parsedResult?.used_ai === true || parsedResult?.fallback_used === true,
+      repair_used: true,
+      detected_segment_count: segments.length,
+      recurrence_marker_count: markerCount,
+      message: source === 'brain_dump'
+        ? 'I found multiple repeating items. Review them before saving.'
+        : 'I found multiple repeating items. Review them before saving.',
+    };
+  }
+
+  return {
+    ...parsedResult,
+    repair_used: true,
+    detected_segment_count: segments.length,
+    recurrence_marker_count: markerCount,
+    message: 'I found multiple repeating items. Review them before saving.',
+  };
+}
 
 function safeRoute(result, source, usedAi = false) {
   const tasks = Array.isArray(result?.tasks) ? result.tasks : [];
@@ -38,6 +121,9 @@ function safeRoute(result, source, usedAi = false) {
     confidence: clampConfidence(result?.confidence),
     used_ai: usedAi,
     fallback_used: result?.fallback_used === true,
+    repair_used: result?.repair_used === true,
+    detected_segment_count: result?.detected_segment_count ?? 0,
+    recurrence_marker_count: result?.recurrence_marker_count ?? 0,
   };
 
   trackEvent('natural_input_routed', {
@@ -47,6 +133,9 @@ function safeRoute(result, source, usedAi = false) {
     rhythm_count: routed.rhythms.length,
     suggested_destination: routed.suggested_destination,
     used_ai: routed.used_ai,
+    repair_used: routed.repair_used,
+    detected_segment_count: routed.detected_segment_count,
+    recurrence_marker_count: routed.recurrence_marker_count,
   });
 
   return routed;
@@ -111,7 +200,8 @@ export async function routeNaturalInput(text, source, options = {}) {
     });
 
     if (ai.ok) {
-      return safeRoute(mergeRuleFallback(trimmed, ai.result), source, true);
+      const guarded = validateAndRepairNaturalInputResult(trimmed, mergeRuleFallback(trimmed, ai.result), source);
+      return safeRoute(guarded, source, true);
     }
 
     if (__DEV__) {
@@ -123,7 +213,7 @@ export async function routeNaturalInput(text, source, options = {}) {
     }
   }
 
-  const fallback = parseRhythmTextRuleBased(trimmed);
+  const fallback = validateAndRepairNaturalInputResult(trimmed, parseRhythmTextRuleBased(trimmed), source);
 
   if (source === 'brain_dump' && fallback.input_type === 'too_vague') {
     const taskDrafts = extractTaskDrafts(trimmed);

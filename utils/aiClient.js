@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { detectRecurringSegments } from './rhythmParser';
 
 const AI_TIMEOUT_MS = 12000;
 
@@ -306,11 +307,13 @@ export async function getBreakdownWithClaude(task, userProfile = {}, options = {
 
 export async function parseRhythmWithClaude(text, source = 'rhythm_nlp', options = {}) {
   try {
+    const detectedSegments = detectRecurringSegments(text);
     if (__DEV__) {
       console.log('[aiClient] calling parse-rhythm', {
         premium: options.isPremium === true,
         source,
         textLength: String(text ?? '').length,
+        detectedSegmentCount: detectedSegments.length,
       });
     }
 
@@ -320,6 +323,7 @@ export async function parseRhythmWithClaude(text, source = 'rhythm_nlp', options
         user_id: options.userId,
         is_premium: options.isPremium === true,
         source,
+        detected_segments: detectedSegments,
       },
     });
 

@@ -1,4 +1,4 @@
-import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
+import { Feather } from '@expo/vector-icons';
 import NetInfo from '@react-native-community/netinfo';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useFocusEffect } from '@react-navigation/native';
@@ -61,6 +61,7 @@ import {
 import { restoreRecentWorkPeriods, trackWorkActivity } from '@/utils/workPeriods';
 import { updateRhythmProgressAfterCompletion } from '@/utils/rhythmProgress';
 import { stableItemKey } from '@/utils/dedupe';
+import FloatingActionMenu from '@/components/FloatingActionMenu';
 
 const UI = {
   bg: '#030508',
@@ -1880,13 +1881,10 @@ export default function HomeScreen() {
         </Animated.View>
       </ScrollView>
 
-      <Pressable
-        accessibilityLabel="Brain dump"
-        hitSlop={10}
-        onPress={() => router.push('/brain-dump')}
-        style={stylesThemed.brainDumpButton}>
-        <MaterialCommunityIcons name="brain" size={24} color={UI.blue2} />
-      </Pressable>
+      <FloatingActionMenu
+        onBrainDump={() => router.push('/brain-dump')}
+        onFlowState={() => router.push('/flow-state')}
+      />
     </View>
   );
 }

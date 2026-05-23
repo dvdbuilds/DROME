@@ -1,0 +1,60 @@
+create extension if not exists "pgcrypto";
+
+create table if not exists public.flow_states (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  task_id uuid null,
+  focus_label text null,
+  started_at timestamptz not null default now(),
+  ended_at timestamptz null,
+  duration_minutes integer null,
+  completed_task boolean not null default false,
+  sound_choice text default 'none',
+  source text default 'solo',
+  created_at timestamptz default now(),
+  updated_at timestamptz default now()
+);
+
+alter table public.flow_states add column if not exists user_id uuid references auth.users(id) on delete cascade;
+alter table public.flow_states add column if not exists task_id uuid null;
+alter table public.flow_states add column if not exists focus_label text null;
+alter table public.flow_states add column if not exists started_at timestamptz not null default now();
+alter table public.flow_states add column if not exists ended_at timestamptz null;
+alter table public.flow_states add column if not exists duration_minutes integer null;
+alter table public.flow_states add column if not exists completed_task boolean not null default false;
+alter table public.flow_states add column if not exists sound_choice text default 'none';
+alter table public.flow_states add column if not exists source text default 'solo';
+alter table public.flow_states add column if not exists created_at timestamptz default now();
+alter table public.flow_states add column if not exists updated_at timestamptz default now();
+
+create index if not exists flow_states_user_started_idx
+  on public.flow_states (user_id, started_at desc);
+
+create index if not exists flow_states_task_idx
+  on public.flow_states (task_id);
+
+alter table public.flow_states enable row level security;
+
+drop policy if exists "Users can select own flow states" on public.flow_states;
+create policy "Users can select own flow states"
+  on public.flow_states for select to authenticated
+  using (auth.uid() = user_id);
+
+drop policy if exists "Users can insert own flow states" on public.flow_states;
+create policy "Users can insert own flow states"
+  on public.flow_states for insert to authenticated
+  with check (auth.uid() = user_id);
+
+drop policy if exists "Users can update own flow states" on public.flow_states;
+create policy "Users can update own flow states"
+  on public.flow_states for update to authenticated
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+drop policy if exists "Users can delete own flow states" on public.flow_states;
+create policy "Users can delete own flow states"
+  on public.flow_states for delete to authenticated
+  using (auth.uid() = user_id);
+
+-- TODO: Add circle_id, hosted_by_user_id, participant_count, commitment_text,
+-- and reactions when CIRCLE Flow State ships.

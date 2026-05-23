@@ -4,6 +4,7 @@ import * as Crypto from 'expo-crypto';
 
 import { trackEvent } from './analytics';
 import { dedupeRhythmsById } from './dedupe';
+import { updateGlobalProgressAfterActivity } from './globalProgress';
 import { LOCAL_COLLECTIONS, getLocalItems, materializeLocalItem } from './localStore';
 import { supabase } from './supabase';
 
@@ -556,6 +557,7 @@ export async function updateRhythmProgressAfterCompletion(rhythm, options = {}) 
     recovery_window_open: progress.recovery_window_open,
     source_event: 'rhythm_completed',
   });
+  void updateGlobalProgressAfterActivity('rhythm_progress_updated', { userId });
   if (previous?.tier_badge && previous.tier_badge !== progress.tier_badge) {
     trackEvent('rhythm_tier_changed', {
       from_tier: previous.tier_badge,

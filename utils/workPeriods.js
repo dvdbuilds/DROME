@@ -3,6 +3,7 @@ import NetInfo from '@react-native-community/netinfo';
 import * as Crypto from 'expo-crypto';
 
 import { trackEvent } from './analytics';
+import { updateGlobalProgressAfterActivity } from './globalProgress';
 import { supabase } from './supabase';
 
 export const WORK_PERIOD_GAP_MINUTES = 30;
@@ -316,6 +317,7 @@ export async function closeStaleWorkPeriodIfNeeded(now = new Date()) {
     brain_dump_count: closed.brain_dump_count,
     rhythm_completed_count: closed.rhythm_completed_count,
   });
+  void updateGlobalProgressAfterActivity('work_period_closed', { userId });
   if (__DEV__) {
     console.log('[work-period] closed stale period');
   }
@@ -372,6 +374,7 @@ export async function trackWorkActivity(eventType, metadata = {}) {
       brain_dump_count: closed.brain_dump_count,
       rhythm_completed_count: closed.rhythm_completed_count,
     });
+    void updateGlobalProgressAfterActivity('work_period_closed', { userId });
     if (__DEV__) {
       console.log('[work-period] closed stale period');
     }
@@ -381,6 +384,9 @@ export async function trackWorkActivity(eventType, metadata = {}) {
   }
 
   const updated = await updateCurrentWorkPeriod(eventType, { ...metadata, userId, activityTime: nowIso });
+  if (eventType === 'task_completed' || eventType === 'rhythm_completed') {
+    void updateGlobalProgressAfterActivity(eventType, { userId });
+  }
   void syncQueuedWorkPeriods(userId);
   if (__DEV__) {
     console.log('[work-period] activity tracked', { eventType });

@@ -18,6 +18,7 @@ import {
   writeSyncQueue,
 } from './localStore';
 import { ensureProgressForAllRhythms } from './rhythmProgress';
+import { restoreGlobalProgress } from './globalProgress';
 import { supabase } from './supabase';
 
 export const EVENT_QUEUE_KEY = 'event_queue';
@@ -932,6 +933,7 @@ export async function restoreCloudData(userId) {
 
     const restoredRhythmItems = (await getLocalItems(LOCAL_COLLECTIONS.rhythms, userId)).map(materializeLocalItem);
     void ensureProgressForAllRhythms(userId, restoredRhythmItems);
+    void restoreGlobalProgress(userId);
 
     const [queuedTasks, queuedRhythms] = await Promise.all([
       requeuePendingLocalCreates({

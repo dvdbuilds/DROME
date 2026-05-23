@@ -1,23 +1,180 @@
-import { StyleSheet, Text, View } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
+import { useCallback, useState } from 'react';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { fonts } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { useAuth } from '@/utils/AuthContext';
+import { getRecentWorkSummary, restoreGlobalProgress } from '@/utils/globalProgress';
+import { trackEvent } from '@/utils/analytics';
+
+function progressValue(value, suffix = '') {
+  const number = Number(value ?? 0);
+  return `${Math.round(number)}${suffix}`;
+}
+
+function hasProgressData(progress) {
+  return Boolean(
+    Number(progress?.consistent_days_30d ?? 0) > 0 ||
+      Number(progress?.compounding_score ?? 100) > 100 ||
+      Number(progress?.built_rhythm_count ?? 0) > 0 ||
+      Number(progress?.locked_in_rhythm_count ?? 0) > 0,
+  );
+}
 
 export default function InsightsScreen() {
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
+  const { user } = useAuth();
+  const [globalProgress, setGlobalProgress] = useState(null);
+  const [recentWork, setRecentWork] = useState(null);
+  const [isLoading, setIsLoading] = useState(true);
+
+  const loadInsights = useCallback(async () => {
+    if (!user?.id) {
+      setIsLoading(false);
+      return;
+    }
+    setIsLoading(true);
+    const [nextProgress, nextRecentWork] = await Promise.all([
+      restoreGlobalProgress(user.id),
+      getRecentWorkSummary(user.id),
+    ]);
+    setGlobalProgress(nextProgress);
+    setRecentWork(nextRecentWork);
+    setIsLoading(false);
+    trackEvent('global_progress_viewed', {
+      has_progress_data: hasProgressData(nextProgress),
+    });
+  }, [user?.id]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadInsights();
+    }, [loadInsights]),
+  );
+
+  const progressCards = [
+    {
+      label: 'Consistency Rate',
+      value: progressValue(globalProgress?.overall_consistency_rate_30d, '%'),
+      copy: 'over the last 30 days',
+    },
+    {
+      label: 'Compounding Score',
+      value: progressValue(globalProgress?.compounding_score ?? 100),
+      copy: 'Built from every time you showed up.',
+    },
+    {
+      label: 'Personal Best',
+      value: `${Number(globalProgress?.global_personal_best_days ?? 0)} days`,
+      copy: 'Your best stretch so far.',
+    },
+    {
+      label: 'Rhythms Built',
+      value: String(Number(globalProgress?.built_rhythm_count ?? 0) + Number(globalProgress?.locked_in_rhythm_count ?? 0)),
+      copy: 'Built or Locked In rhythms',
+    },
+  ];
 
   return (
-    <View style={[styles.root, { backgroundColor: colors.background, paddingTop: insets.top + 24 }]}>
+    <ScrollView
+      style={[styles.root, { backgroundColor: colors.background }]}
+      contentContainerStyle={[styles.content, { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 36 }]}
+      showsVerticalScrollIndicator={false}>
       <Text style={[styles.label, { color: colors.textMuted }]}>Insights</Text>
-      <Text style={[styles.title, { color: colors.text }]}>Coming soon</Text>
-    </View>
+      <Text style={[styles.title, { color: colors.text }]}>Insights</Text>
+      <Text style={[styles.subtitle, { color: colors.textMuted }]}>Your execution, with less pressure.</Text>
+
+      {isLoading ? (
+        <ActivityIndicator color={colors.accent} />
+      ) : hasProgressData(globalProgress) ? (
+        <View style={styles.progressGrid}>
+          {progressCards.map((card) => (
+            <View key={card.label} style={[styles.progressCard, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+              <Text style={[styles.progressLabel, { color: colors.textMuted }]}>{card.label}</Text>
+              <Text style={[styles.progressValue, { color: colors.text }]}>{card.value}</Text>
+              <Text style={[styles.progressCopy, { color: colors.textMuted }]}>{card.copy}</Text>
+            </View>
+          ))}
+        </View>
+      ) : (
+        <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+          <Text style={[styles.bodyText, { color: colors.textMuted }]}>
+            Start with one task or rhythm. DROME will build your progress from there.
+          </Text>
+        </View>
+      )}
+
+      <Text style={[styles.sectionTitle, { color: colors.text }]}>Recent work</Text>
+      <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+        <Text style={[styles.recentLine, { color: colors.text }]}>
+          {Number(recentWork?.work_period_count ?? 0)} work periods this week
+        </Text>
+        <Text style={[styles.bodyText, { color: colors.textMuted }]}>
+          {Number(recentWork?.task_completed_count ?? 0)} tasks completed
+        </Text>
+        <Text style={[styles.bodyText, { color: colors.textMuted }]}>
+          {Number(recentWork?.rhythm_completed_count ?? 0)} rhythms completed
+        </Text>
+      </View>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, paddingHorizontal: 20 },
+  root: { flex: 1 },
+  content: { paddingHorizontal: 20 },
   label: { fontFamily: fonts.mono, fontSize: 10, letterSpacing: 1.2, textTransform: 'uppercase', marginBottom: 8 },
-  title: { fontFamily: fonts.display, fontSize: 24 },
+  title: { fontFamily: fonts.display, fontSize: 30 },
+  subtitle: { fontFamily: fonts.mono, fontSize: 13, lineHeight: 19, marginTop: 8, marginBottom: 20 },
+  sectionTitle: { fontFamily: fonts.display, fontSize: 21, marginTop: 10, marginBottom: 10 },
+  progressGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginBottom: 14,
+  },
+  progressCard: {
+    width: '48%',
+    minHeight: 126,
+    borderRadius: 18,
+    borderWidth: 1,
+    padding: 13,
+  },
+  progressLabel: {
+    fontFamily: fonts.monoMedium,
+    fontSize: 9,
+    fontWeight: '600',
+    letterSpacing: 0.5,
+    textTransform: 'uppercase',
+  },
+  progressValue: {
+    fontFamily: fonts.display,
+    fontSize: 30,
+    marginTop: 10,
+    marginBottom: 6,
+  },
+  progressCopy: {
+    fontFamily: fonts.mono,
+    fontSize: 11,
+    lineHeight: 16,
+  },
+  card: {
+    borderRadius: 18,
+    borderWidth: 1,
+    padding: 15,
+    marginBottom: 12,
+  },
+  bodyText: {
+    fontFamily: fonts.mono,
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  recentLine: {
+    fontFamily: fonts.display,
+    fontSize: 21,
+    marginBottom: 8,
+  },
 });

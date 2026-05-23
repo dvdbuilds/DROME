@@ -38,6 +38,7 @@ import {
   updateTask as updateTaskLocalFirst,
 } from '@/utils/taskManager';
 import { trackWorkActivity } from '@/utils/workPeriods';
+import { stableItemKey } from '@/utils/dedupe';
 
 const UI = {
   bg: '#030508',
@@ -472,7 +473,7 @@ export default function TasksScreen() {
         </View>
       ) : (
         tasks.map((task, index) => (
-          <View key={task.id} style={stylesThemed.card}>
+          <View key={stableItemKey(task, 'task-manager', index)} style={stylesThemed.card}>
             <View style={stylesThemed.top}>
               <Pressable
                 style={stylesThemed.titleButton}
@@ -511,8 +512,8 @@ export default function TasksScreen() {
               onPress={() =>
                 setExpandedTaskId((current) => (current === task.id ? null : task.id))
               }>
-              {taskSummary(task).map((value) => (
-                <Text key={`${task.id}-${value}`} style={stylesThemed.summaryPill}>
+              {taskSummary(task).map((value, summaryIndex) => (
+                <Text key={`${task.id}-${value}-${summaryIndex}`} style={stylesThemed.summaryPill}>
                   {value}
                 </Text>
               ))}

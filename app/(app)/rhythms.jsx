@@ -33,6 +33,12 @@ import { createRhythmFromDraft } from '@/utils/rhythmStore';
 import { isPremium } from '@/utils/subscription';
 import { trackWorkActivity } from '@/utils/workPeriods';
 import { createTaskFromDraft } from '@/utils/taskStore';
+import {
+  ensureProgressForAllRhythms,
+  progressForRhythm,
+  updateRhythmProgressAfterCompletion,
+} from '@/utils/rhythmProgress';
+import { dedupeRhythmsById } from '@/utils/dedupe';
 
 const UI = {
   bg: '#030508',
@@ -136,6 +142,25 @@ function groupRhythms(rhythms, filter) {
   })).filter((group) => group.data.length > 0);
 }
 
+function rhythmRenderKey(rhythm, index = 0) {
+  return `rhythm-${rhythm?.id ?? rhythm?.remote_id ?? rhythm?.local_id ?? index}`;
+}
+
+function warnIfDuplicateRhythmIds(rhythms = []) {
+  if (!__DEV__) return;
+  const seen = new Set();
+  let duplicateCount = 0;
+  for (const rhythm of rhythms) {
+    const id = rhythm?.id ?? rhythm?.remote_id ?? rhythm?.local_id;
+    if (!id) continue;
+    if (seen.has(id)) duplicateCount += 1;
+    seen.add(id);
+  }
+  if (duplicateCount > 0) {
+    console.warn('[dedupe] duplicate rhythm ids still present', { count: duplicateCount });
+  }
+}
+
 function SectionTitle({ children, stylesThemed }) {
   return <Text style={stylesThemed.sectionTitle}>{children}</Text>;
 }
@@ -153,10 +178,22 @@ function durationOptionFor(minutes) {
       : '';
 }
 
+function consistencyLabel(progress) {
+  return typeof progress?.consistency_rate_30d === 'number'
+    ? `${Math.round(progress.consistency_rate_30d)}% consistency`
+    : 'No signal yet';
+}
+
+function personalBestLabel(progress) {
+  const count = Number(progress?.personal_best_count ?? 0);
+  return `${count} ${count === 1 ? 'completion' : 'completions'}`;
+}
+
 export default function RhythmsScreen() {
   const insets = useSafeAreaInsets();
   const { user } = useAuth();
   const [rhythms, setRhythms] = useState([]);
+  const [rhythmProgress, setRhythmProgress] = useState([]);
   const [filter, setFilter] = useState('all');
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -295,20 +332,47 @@ export default function RhythmsScreen() {
           lineHeight: 14,
           color: UI.faint,
         },
-        streakBox: {
+        progressBox: {
           alignItems: 'flex-end',
-          minWidth: 40,
+          minWidth: 76,
         },
-        streakNumber: {
+        progressBadge: {
           fontFamily: TYPE.sans,
-          fontSize: 17,
-          fontWeight: '500',
+          fontSize: 11,
+          fontWeight: '600',
           color: UI.text,
+          textAlign: 'right',
         },
-        streakLabel: {
+        progressRate: {
           fontFamily: TYPE.sans,
-          fontSize: 8,
+          fontSize: 9,
           color: UI.faint,
+          textAlign: 'right',
+          marginTop: 2,
+        },
+        progressPanel: {
+          marginTop: 2,
+          marginBottom: 14,
+          padding: 12,
+          borderRadius: 16,
+          backgroundColor: 'rgba(255, 255, 255, 0.045)',
+          borderWidth: 1,
+          borderColor: UI.border,
+        },
+        progressPanelTitle: {
+          fontFamily: TYPE.sans,
+          fontSize: 10,
+          fontWeight: '700',
+          color: UI.faint,
+          marginBottom: 4,
+          textTransform: 'uppercase',
+        },
+        progressPanelText: {
+          fontFamily: TYPE.sans,
+          fontSize: 12,
+          lineHeight: 17,
+          color: UI.text,
+          marginBottom: 3,
         },
         completeCircle: {
           width: 23,
@@ -600,7 +664,26 @@ export default function RhythmsScreen() {
   const loadRhythms = useCallback(async ({ background = false } = {}) => {
     if (!user?.id) return;
     try {
-      setRhythms(await getRhythms(user.id));
+      if (__DEV__) console.log('[rhythms-ui] refresh start');
+      const rhythmItems = await getRhythms(user.id);
+      const dedupedRhythms = dedupeRhythmsById(rhythmItems);
+      warnIfDuplicateRhythmIds(dedupedRhythms);
+      setRhythms((current) => {
+        const preventedEmptyFlicker = current.length > 0 && dedupedRhythms.length === 0;
+        if (__DEV__) {
+          console.log('[rhythms-ui] prevented empty flicker', preventedEmptyFlicker);
+        }
+        return preventedEmptyFlicker ? current : dedupedRhythms;
+      });
+      ensureProgressForAllRhythms(user.id, dedupedRhythms)
+        .then((progress) => {
+          setRhythmProgress(progress);
+          if (__DEV__) console.log('[rhythms-ui] refresh complete');
+        })
+        .catch((error) => {
+          if (__DEV__) console.log('[rhythms-ui] refresh complete');
+          if (__DEV__) console.warn('[rhythms-ui] progress refresh skipped:', error?.message ?? error);
+        });
     } catch (error) {
       if (__DEV__) console.warn('[rhythms] load failed:', error?.message ?? error);
     } finally {
@@ -616,7 +699,18 @@ export default function RhythmsScreen() {
     }, [loadRhythms]),
   );
 
-  const grouped = useMemo(() => groupRhythms(rhythms, filter), [filter, rhythms]);
+  const dedupedRhythms = useMemo(() => {
+    const items = dedupeRhythmsById(rhythms);
+    warnIfDuplicateRhythmIds(items);
+    return items;
+  }, [rhythms]);
+  const grouped = useMemo(() => groupRhythms(dedupedRhythms, filter), [dedupedRhythms, filter]);
+  const editingProgress = editingRhythm ? progressForRhythm(rhythmProgress, editingRhythm) : null;
+  const showInitialLoading = isLoading && dedupedRhythms.length === 0;
+
+  if (__DEV__) {
+    console.log('[rhythms-ui] render rhythm count', dedupedRhythms.length);
+  }
 
   function resetEditSheetState() {
     setModalOpen(false);
@@ -646,6 +740,7 @@ export default function RhythmsScreen() {
   }
 
   function openEditModal(rhythm) {
+    if (__DEV__) console.log('[rhythms-ui] tap rhythm');
     setEditingRhythm(rhythm);
     setSaveError(null);
     setConfirmDeleteOpen(false);
@@ -673,6 +768,7 @@ export default function RhythmsScreen() {
       duration_option: durationOptionFor(rhythm.estimated_minutes),
     });
     setModalOpen(true);
+    if (__DEV__) console.log('[rhythms-ui] expanded id changed');
   }
 
   function setFormValue(key, value) {
@@ -963,6 +1059,17 @@ export default function RhythmsScreen() {
     setCompletingRhythmIds((current) => new Set(current).add(rhythm.id));
     try {
       const updatedRhythm = await completeRhythm(rhythm.id, user.id, dueKey);
+      const progress = await updateRhythmProgressAfterCompletion(updatedRhythm ?? rhythm, {
+        userId: user.id,
+        dueKey,
+      });
+      if (progress) {
+        const progressKey = progress.remote_rhythm_id ?? progress.rhythm_id;
+        setRhythmProgress((current) => [
+          progress,
+          ...current.filter((item) => (item.remote_rhythm_id ?? item.rhythm_id) !== progressKey),
+        ]);
+      }
       trackRhythmCompleted(user.id, updatedRhythm ?? rhythm, {
         timing_state: timingState.state,
         was_due: timingState.state === 'due',
@@ -1023,15 +1130,17 @@ export default function RhythmsScreen() {
     }
   }
 
-  function renderRhythm(rhythm) {
+  function renderRhythm(rhythm, index = 0) {
     const doneToday = isCompletedToday(rhythm);
     const isCompleting = completingRhythmIds.has(rhythm.id);
     const due = isDue(rhythm);
     const urgency = getUrgencyLevel(rhythm);
+    const progress = progressForRhythm(rhythmProgress, rhythm);
+    const rateLabel = consistencyLabel(progress);
 
     return (
       <Pressable
-        key={rhythm.local_id ?? rhythm.id}
+        key={rhythmRenderKey(rhythm, index)}
         style={[
           stylesThemed.rhythmCard,
           due && !doneToday && stylesThemed.rhythmCardDue,
@@ -1046,6 +1155,11 @@ export default function RhythmsScreen() {
             {rhythm.title}
           </Text>
           <Text style={stylesThemed.rhythmMeta}>
+            {progress?.tier_badge && progress.tier_badge !== 'No Signal'
+              ? `${progress.tier_badge} - ${rateLabel}`
+              : 'No Signal'}
+          </Text>
+          <Text style={stylesThemed.rhythmMeta}>
             {formatDue(rhythm)}
             {rhythm.estimated_minutes ? `  ${rhythm.estimated_minutes} min` : ''}
           </Text>
@@ -1055,9 +1169,11 @@ export default function RhythmsScreen() {
             </Text>
           ) : null}
         </View>
-        <View style={stylesThemed.streakBox}>
-          <Text style={stylesThemed.streakNumber}>{rhythm.current_streak ?? 0}</Text>
-          <Text style={stylesThemed.streakLabel}>day streak</Text>
+        <View style={stylesThemed.progressBox}>
+          <Text style={stylesThemed.progressBadge}>{progress?.tier_badge ?? 'No Signal'}</Text>
+          <Text style={stylesThemed.progressRate}>
+            {progress?.tier_badge && progress.tier_badge !== 'No Signal' ? rateLabel : 'No signal yet'}
+          </Text>
         </View>
         <Pressable
           hitSlop={10}
@@ -1304,7 +1420,7 @@ export default function RhythmsScreen() {
       </ScrollView>
 
       <ScrollView contentContainerStyle={stylesThemed.content} showsVerticalScrollIndicator={false}>
-        {isLoading ? (
+        {showInitialLoading ? (
           <ActivityIndicator color={UI.blue} />
         ) : grouped.length > 0 ? (
           grouped.map((group) => (
@@ -1460,6 +1576,25 @@ export default function RhythmsScreen() {
                 placeholderTextColor={UI.faint}
               />
 
+              {editingRhythm ? (
+                <View style={stylesThemed.progressPanel}>
+                  <Text style={stylesThemed.progressPanelTitle}>Consistency Rate</Text>
+                  <Text style={stylesThemed.progressPanelText}>
+                    {editingProgress?.consistency_rate_30d === null || editingProgress?.consistency_rate_30d === undefined
+                      ? 'No signal yet.'
+                      : `${Math.round(editingProgress.consistency_rate_30d)}% over the last 30 days`}
+                  </Text>
+                  <Text style={stylesThemed.progressPanelTitle}>Tier Badge</Text>
+                  <Text style={stylesThemed.progressPanelText}>{editingProgress?.tier_badge ?? 'No Signal'}</Text>
+                  <Text style={stylesThemed.progressPanelTitle}>Next Signal</Text>
+                  <Text style={stylesThemed.progressPanelText}>
+                    {editingProgress?.next_signal ?? 'Complete it once to create the first signal.'}
+                  </Text>
+                  <Text style={stylesThemed.progressPanelTitle}>Personal Best</Text>
+                  <Text style={stylesThemed.progressPanelText}>{personalBestLabel(editingProgress)}</Text>
+                </View>
+              ) : null}
+
               <Text style={stylesThemed.fieldLabel}>Scheduling style</Text>
               <View style={stylesThemed.chipRow}>
                 {SCHEDULING_STYLES.map((style) => (
@@ -1583,7 +1718,7 @@ export default function RhythmsScreen() {
                 </>
               ) : null}
 
-              <Text style={stylesThemed.fieldLabel}>Streak icon</Text>
+              <Text style={stylesThemed.fieldLabel}>Rhythm icon</Text>
               <View style={stylesThemed.chipRow}>
                 {Object.keys(ICONS).map((icon) => (
                   <Pressable
@@ -1670,11 +1805,7 @@ export default function RhythmsScreen() {
               <View style={stylesThemed.confirmCard}>
                 <Text style={stylesThemed.confirmTitle}>Delete this rhythm?</Text>
                 <Text style={stylesThemed.confirmMessage}>
-                  {`If you delete this rhythm, its streak and history will be removed.${
-                    editingRhythm?.current_streak
-                      ? `\n\nYou currently have a ${editingRhythm.current_streak}-day streak.`
-                      : ''
-                  }`}
+                  If you delete this rhythm, its progress history will be removed.
                 </Text>
                 <View style={stylesThemed.confirmActions}>
                   <Pressable

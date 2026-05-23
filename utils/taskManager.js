@@ -10,6 +10,7 @@ import {
   softDeleteLocalItem,
   updateLocalItem,
 } from './localStore';
+import { dedupeByStableId } from './dedupe';
 import { processSyncQueue } from './sync';
 import {
   completeRhythm,
@@ -251,13 +252,7 @@ async function getRhythmQueueItems(userId, now = new Date(), { includeFuture = f
 }
 
 function dedupeQueueItems(items) {
-  const byId = new Map();
-  for (const item of items) {
-    if (item?.id && !byId.has(item.id)) {
-      byId.set(item.id, item);
-    }
-  }
-  return [...byId.values()];
+  return dedupeByStableId(items, { entity: 'tasks' });
 }
 
 function sortQueueItems(items, session) {
@@ -526,12 +521,12 @@ export async function getExecutionQueue(userId, options = {}) {
           }),
         ),
     );
-    const mergedTasks = [
+    const mergedTasks = dedupeByStableId([
       ...(data ?? [])
         .map((task) => ({ ...(localByRemote.get(task.id) ?? task), type: 'task', source: 'task' }))
         .filter((task) => !task.deleted_at && task.status === 'active'),
       ...localTaskState.tasks.filter((task) => !task.remote_id),
-    ];
+    ], { entity: 'tasks' });
     const finalQueue = sortQueueItems(dedupeQueueItems([...mergedTasks, ...rhythmItems]), session);
     logExecutionQueueDebug({
       localTaskCount: localTaskState.tasks.length,

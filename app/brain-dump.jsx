@@ -1647,8 +1647,8 @@ export default function BrainDumpScreen() {
                       draft.due_date ? formatDateInput(draft.due_date) : null,
                       draft.due_time,
                       draft.preferred_time && draft.preferred_time !== 'anytime' ? draft.preferred_time : null,
-                    ]).map((value) => (
-                      <Text key={value} style={stylesThemed.summaryPill}>{value}</Text>
+                    ]).map((value, index) => (
+                      <Text key={`${draft.id}-summary-${value}-${index}`} style={stylesThemed.summaryPill}>{value}</Text>
                     ))}
                   </View>
                   {draft.already_exists ? (
@@ -1867,8 +1867,8 @@ export default function BrainDumpScreen() {
                     </Pressable>
                   </View>
                   <View style={stylesThemed.summaryRow}>
-                    {summaryPillValues(rhythmMeta(draft).split(' • ')).map((value) => (
-                      <Text key={value} style={stylesThemed.summaryPill}>{value}</Text>
+                    {summaryPillValues(rhythmMeta(draft).split(' • ')).map((value, index) => (
+                      <Text key={`${draft.id}-summary-${value}-${index}`} style={stylesThemed.summaryPill}>{value}</Text>
                     ))}
                   </View>
                   {draft.already_exists ? (

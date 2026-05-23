@@ -59,6 +59,8 @@ import {
   skipTask,
 } from '@/utils/taskManager';
 import { restoreRecentWorkPeriods, trackWorkActivity } from '@/utils/workPeriods';
+import { updateRhythmProgressAfterCompletion } from '@/utils/rhythmProgress';
+import { stableItemKey } from '@/utils/dedupe';
 
 const UI = {
   bg: '#030508',
@@ -112,7 +114,7 @@ function getTimingLabel(task) {
 
 function getTaskMeta(task) {
   if (task?.type === 'rhythm_instance' && Number(task?.streak) > 0) {
-    return `${task.streak} day streak`;
+    return 'Rhythm ready';
   }
 
   if (task?.estimated_minutes) {
@@ -195,6 +197,7 @@ export default function HomeScreen() {
   const [breakdownSteps, setBreakdownSteps] = useState([]);
   const [breakdownMeta, setBreakdownMeta] = useState(null);
   const [shownBreakdownVariantIds, setShownBreakdownVariantIds] = useState([]);
+  const [minimizedBreakdownTaskIds, setMinimizedBreakdownTaskIds] = useState([]);
   const [isBreakdownLoading, setIsBreakdownLoading] = useState(false);
   const [breakdownMessage, setBreakdownMessage] = useState(null);
   const [smartSelection, setSmartSelection] = useState(null);
@@ -221,6 +224,9 @@ export default function HomeScreen() {
       ? queue.find((task) => task.id === focusTaskId)
       : null;
   const currentTask = focusedTask ?? smartSelectedTask ?? alternateTask ?? preferredTask;
+  const currentTaskId = currentTask?.id ?? null;
+  const currentTaskTitle = currentTask?.title ?? '';
+  const currentTaskSkipCount = currentTask?.skip_count ?? 0;
   const waitingCount = Math.max(0, queue.length - (currentTask ? 1 : 0));
   const activeTasks = queue;
   const previewTasks = currentTask
@@ -230,7 +236,8 @@ export default function HomeScreen() {
     activeTasks.length - (currentTask ? 1 : 0) - previewTasks.length,
     0,
   );
-  const isBreakdownOpen = Boolean(currentTask && breakdownTaskId === currentTask.id);
+  const isBreakdownOpen = Boolean(currentTaskId && breakdownTaskId === currentTaskId);
+  const isBreakdownMinimized = Boolean(currentTaskId && minimizedBreakdownTaskIds.includes(currentTaskId));
   const completedBreakdownSteps = breakdownSteps.filter((step) => step.completed).length;
   const allBreakdownStepsComplete =
     isBreakdownOpen && breakdownSteps.length > 0 && completedBreakdownSteps === breakdownSteps.length;
@@ -416,6 +423,7 @@ export default function HomeScreen() {
         : breakdownSteps.map((step) => step.text).filter(Boolean);
 
       if (__DEV__) {
+        console.log('[breakdown] user opened');
         console.log('[breakdown] requested for task id', targetTask.id);
         console.log('[breakdown] requested task updated_at', taskSignature.updatedAt);
         console.log('[breakdown] requested normalized title hash', normalizedTitleHash);
@@ -433,6 +441,7 @@ export default function HomeScreen() {
         setShownBreakdownVariantIds([]);
       }
 
+      setMinimizedBreakdownTaskIds((ids) => ids.filter((id) => id !== targetTask.id));
       setBreakdownTaskId(targetTask.id);
       const loadingMessage =
         options.variantType === BREAKDOWN_VARIANTS.alternate
@@ -447,9 +456,9 @@ export default function HomeScreen() {
         setShownBreakdownVariantIds([]);
       }
       trackBreakdownTriggered(user?.id, targetTask, {
-        trigger_reason: message ? 'auto_skip_resistance' : 'manual',
+        trigger_reason: 'manual',
         momentum_at_trigger: sessionState?.momentum,
-        was_auto_triggered: Boolean(message),
+        was_auto_triggered: false,
         source: 'unknown',
       });
 
@@ -513,6 +522,10 @@ export default function HomeScreen() {
         trackBreakdownAbandoned(user.id, completed, breakdownSteps.length);
       }
     }
+    if (options.minimized && breakdownTaskId) {
+      if (__DEV__) console.log('[breakdown] user minimized');
+      setMinimizedBreakdownTaskIds((ids) => (ids.includes(breakdownTaskId) ? ids : [...ids, breakdownTaskId]));
+    }
     setBreakdownTaskId(null);
     setBreakdownSteps([]);
     setBreakdownMeta(null);
@@ -565,6 +578,10 @@ export default function HomeScreen() {
             was_broken_down: isBreakdownOpen,
           });
           if (currentTask.type === 'rhythm_instance') {
+            void updateRhythmProgressAfterCompletion(result?.rhythm ?? currentTask, {
+              userId: user.id,
+              dueKey: currentTask.due_key,
+            });
             trackRhythmCompleted(user.id, currentTask, {
               timing_state: result?.timingState ?? currentTask.timing_state,
               was_due: (result?.timingState ?? currentTask.timing_state) === 'due',
@@ -652,10 +669,7 @@ export default function HomeScreen() {
               suggestBreakdown: selection.suggestBreakdown,
             });
             trackSmartSelectionShown(user.id, selection.task, selection.reason);
-
-            if (selection.suggestBreakdown) {
-              void openBreakdown(selection.reason, selection.task);
-            }
+            if (selection.suggestBreakdown && __DEV__) console.log('[breakdown] auto open blocked');
           } else {
             setSmartSelection(null);
           }
@@ -675,7 +689,6 @@ export default function HomeScreen() {
       currentTask,
       isBreakdownOpen,
       loadQueue,
-      openBreakdown,
       profile,
       resetCardPosition,
       sessionState,
@@ -704,14 +717,40 @@ export default function HomeScreen() {
   }, [currentTask?.id, cardOpacity, cardTranslateX]);
 
   useEffect(() => {
-    if (!currentTask || isBreakdownOpen || isBreakdownLoading) {
+    if (__DEV__) console.log('[breakdown] task changed panel default closed');
+    if (!currentTaskId) {
       return;
     }
 
-    if ((currentTask.skip_count ?? 0) >= 2 || (sessionState?.consecutiveSkips ?? 0) >= 2) {
-      void openBreakdown("Let's break this down.");
+    if (breakdownTaskId && breakdownTaskId !== currentTaskId) {
+      closeBreakdown({ trackAbandon: false });
     }
-  }, [currentTask, isBreakdownLoading, isBreakdownOpen, openBreakdown, sessionState?.consecutiveSkips]);
+  }, [breakdownTaskId, closeBreakdown, currentTaskId]);
+
+  useEffect(() => {
+    if (!currentTaskId || !breakdownTaskSignatureRef.current) {
+      return;
+    }
+    const currentHash = hashText(normalizeTitle(currentTaskTitle));
+    const stale =
+      breakdownTaskSignatureRef.current.taskId === currentTaskId &&
+      breakdownTaskSignatureRef.current.titleHash !== currentHash;
+    if (!stale) return;
+    setBreakdownSteps([]);
+    setBreakdownMeta(null);
+    setShownBreakdownVariantIds([]);
+    setBreakdownMessage(null);
+    setBreakdownTaskId(null);
+    breakdownTaskSignatureRef.current = null;
+    if (__DEV__) console.log('[task-edit] cleared stale breakdown true/false', true);
+  }, [currentTaskId, currentTaskTitle]);
+
+  useEffect(() => {
+    if (!currentTaskId) return;
+    if (isBreakdownMinimized || currentTaskSkipCount >= 2 || (sessionState?.consecutiveSkips ?? 0) >= 2) {
+      if (__DEV__) console.log('[breakdown] auto open blocked');
+    }
+  }, [currentTaskId, currentTaskSkipCount, isBreakdownMinimized, sessionState?.consecutiveSkips]);
 
   useEffect(() => {
     if (!user?.id || !allBreakdownStepsComplete || completedBreakdownTrackedRef.current) {
@@ -1675,7 +1714,7 @@ export default function HomeScreen() {
                   allBreakdownStepsComplete ? (
                     <Pressable
                       style={stylesThemed.secondaryButton}
-                      onPress={closeBreakdown}
+                      onPress={() => closeBreakdown({ minimized: true })}
                       disabled={isAnimating || !currentTask}>
                       <View style={stylesThemed.secondaryButtonInner}>
                         <Feather name="chevron-up" size={13} color="rgba(244, 247, 255, 0.72)" />
@@ -1710,7 +1749,7 @@ export default function HomeScreen() {
                       </Pressable>
                       <Pressable
                         style={stylesThemed.secondaryButton}
-                        onPress={closeBreakdown}
+                        onPress={() => closeBreakdown({ minimized: true })}
                         disabled={isAnimating || !currentTask}>
                         <View style={stylesThemed.secondaryButtonInner}>
                           <Feather name="chevron-up" size={13} color="rgba(244, 247, 255, 0.72)" />
@@ -1799,9 +1838,9 @@ export default function HomeScreen() {
                 <Text style={stylesThemed.previewSectionTitle}>Next Tasks</Text>
 
                 {previewTasks.length > 0 ? (
-                  previewTasks.map((task) => {
+                  previewTasks.map((task, index) => {
                     return (
-                      <View key={task.id} style={stylesThemed.previewItem}>
+                      <View key={stableItemKey(task, 'preview-task', index)} style={stylesThemed.previewItem}>
                         <View style={stylesThemed.previewTextWrap}>
                           <Text numberOfLines={2} style={stylesThemed.previewTitle}>
                             {getTaskTitle(task)}
@@ -1824,9 +1863,9 @@ export default function HomeScreen() {
 
         {queue.length > 0 ? (
           <View style={stylesThemed.queueRow}>
-            {queue.map((task) => (
+            {queue.map((task, index) => (
               <View
-                key={task.id}
+                key={stableItemKey(task, 'queue-dot', index)}
                 style={[
                   stylesThemed.queueDot,
                   task.id === currentTask?.id && stylesThemed.queueDotActive,

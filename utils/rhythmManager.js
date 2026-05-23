@@ -9,6 +9,7 @@ import {
   softDeleteLocalItem,
   updateLocalItem,
 } from './localStore';
+import { dedupeRhythmsById } from './dedupe';
 import { processSyncQueue } from './sync';
 import { TIME_WINDOWS, isWithinPreferredTime } from './timeWindows';
 
@@ -571,17 +572,17 @@ export async function getRhythms(userId) {
           }),
         ),
     );
-    return [
+    return dedupeRhythmsById([
       ...(data ?? [])
         .map((rhythm) => localByRemote.get(rhythm.id) ?? rhythm)
         .filter((rhythm) => !rhythm.deleted_at && rhythm.status === 'active'),
       ...localRhythms.filter((rhythm) => !rhythm.remote_id),
-    ];
+    ]);
   } catch (error) {
     if (__DEV__) {
       console.warn('[rhythms] cloud fetch failed; using local rhythms:', error?.message ?? error);
     }
-    return localRhythms;
+    return dedupeRhythmsById(localRhythms);
   }
 }
 

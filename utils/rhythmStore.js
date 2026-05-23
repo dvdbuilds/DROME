@@ -1,4 +1,5 @@
 import { createRhythm } from './rhythmManager';
+import { ensureProgressForAllRhythms } from './rhythmProgress';
 
 const BROAD_TIMES = new Set(['anytime', 'morning', 'afternoon', 'evening', 'night']);
 const TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/;
@@ -113,6 +114,7 @@ export async function createRhythmFromDraft(draft, options = {}) {
   }
 
   const created = await createRhythm(options.userId, payload);
+  void ensureProgressForAllRhythms(options.userId, [created]);
   if (__DEV__) {
     console.log('[sync] rhythm local save success');
     console.log('[sync] rhythm saved', {

@@ -56,6 +56,7 @@ export async function createTaskFromDraft(draft, options = {}) {
     throw new Error('Task title is required.');
   }
 
+  if (__DEV__) console.log('[task-create] createTaskFromDraft called');
   const created = await createTask(userId, payload);
   if (__DEV__) {
     console.log('[sync] task saved', {

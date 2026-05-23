@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import * as Crypto from 'expo-crypto';
 import { trackEvent } from './eventTracker';
 import {
   LOCAL_COLLECTIONS,
@@ -34,6 +35,22 @@ const MOMENTUM_EVENTS = {
   task_skipped: -2,
   breakdown_requested: 1,
 };
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{12}$/i;
+
+function createUuid() {
+  if (typeof Crypto.randomUUID === 'function') {
+    return Crypto.randomUUID();
+  }
+  const bytes =
+    typeof Crypto.getRandomBytes === 'function'
+      ? Crypto.getRandomBytes(16)
+      : Array.from({ length: 16 }, () => Math.floor(Math.random() * 256));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
@@ -555,18 +572,34 @@ export async function createTask(userId, taskData) {
   }
 
   const now = new Date().toISOString();
+  const taskId = UUID_PATTERN.test(String(taskData.id ?? taskData.remote_id ?? ''))
+    ? taskData.id ?? taskData.remote_id
+    : createUuid();
+  if (__DEV__) {
+    console.log('[task-create] requested');
+    console.log('[task-create] generated id', taskId);
+  }
   const payload = {
     ...taskData,
+    id: taskId,
     user_id: userId,
     status: taskData.status ?? 'active',
     created_at: taskData.created_at ?? now,
   };
 
-  const local = await saveLocalItem(LOCAL_COLLECTIONS.tasks, userId, payload, { prefix: 'task' });
+  const local = await saveLocalItem(LOCAL_COLLECTIONS.tasks, userId, payload, {
+    local_id: taskId,
+    remote_id: taskId,
+    prefix: 'task',
+  });
+  if (__DEV__) {
+    console.log('[task-create] local save success id', taskId);
+  }
   await enqueueSyncOperation({
     type: 'create_task',
     entity: 'task',
     local_id: local.local_id,
+    remote_id: taskId,
     payload,
   });
   void processSyncQueue();

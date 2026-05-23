@@ -237,14 +237,21 @@ export async function enqueueSyncOperation(operation) {
     (item) =>
       item.status !== 'synced' &&
       item.type === nextOperation.type &&
-      item.local_id === nextOperation.local_id &&
-      item.remote_id === nextOperation.remote_id,
+      (item.local_id === nextOperation.local_id ||
+        (nextOperation.remote_id && item.remote_id === nextOperation.remote_id) ||
+        (nextOperation.payload?.id && item.payload?.id === nextOperation.payload.id)),
   );
 
   if (duplicatePending) {
+    if (__DEV__ && nextOperation.type === 'create_task') {
+      console.log('[task-sync] skipped duplicate queued create_task id', nextOperation.remote_id ?? nextOperation.payload?.id ?? null);
+    }
     return duplicatePending;
   }
 
+  if (__DEV__ && nextOperation.type === 'create_task') {
+    console.log('[task-sync] queued create_task id', nextOperation.remote_id ?? nextOperation.payload?.id ?? null);
+  }
   await writeSyncQueue([...queue, nextOperation]);
   return nextOperation;
 }

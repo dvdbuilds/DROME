@@ -36,7 +36,14 @@ function createId() {
   if (typeof Crypto.randomUUID === 'function') {
     return Crypto.randomUUID();
   }
-  return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const bytes =
+    typeof Crypto.getRandomBytes === 'function'
+      ? Crypto.getRandomBytes(16)
+      : Array.from({ length: 16 }, () => Math.floor(Math.random() * 256));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 function isOnlineState(state) {
@@ -202,7 +209,10 @@ async function insertWithOptionalColumnRetry(table, payload) {
       });
     }
 
-    const { data, error } = await supabase.from(table).insert(cleanPayload).select('*').single();
+    const query = cleanPayload.id
+      ? supabase.from(table).upsert(cleanPayload, { onConflict: 'id' })
+      : supabase.from(table).insert(cleanPayload);
+    const { data, error } = await query.select('*').single();
     if (!error) {
       if (__DEV__ && table === 'rhythms') {
         console.log('[sync] rhythm remote insert success', {
@@ -240,6 +250,54 @@ async function insertWithOptionalColumnRetry(table, payload) {
     error: new Error(`Too many missing columns while syncing ${table}.`),
     droppedColumns,
   };
+}
+
+function createOperationKey(operation) {
+  if (!operation?.type?.startsWith('create_')) return null;
+  const stableId = operation.remote_id ?? operation.payload?.id ?? null;
+  if (stableId) return `${operation.type}:${operation.entity}:${stableId}`;
+  return `${operation.type}:${operation.entity}:local:${operation.local_id}`;
+}
+
+async function dedupePendingCreateOperations(queue) {
+  const beforeTaskCreates = queue.filter((item) => item.type === 'create_task' && item.status !== 'synced').length;
+  const byKey = new Map();
+  const passthrough = [];
+
+  for (const operation of queue) {
+    const key = createOperationKey(operation);
+    if (!key || operation.status === 'synced') {
+      passthrough.push(operation);
+      continue;
+    }
+
+    const current = byKey.get(key);
+    if (!current) {
+      byKey.set(key, operation);
+      continue;
+    }
+
+    const currentTime = new Date(current.last_attempt_at ?? current.created_at ?? 0).getTime();
+    const nextTime = new Date(operation.last_attempt_at ?? operation.created_at ?? 0).getTime();
+    byKey.set(key, nextTime >= currentTime ? operation : current);
+  }
+
+  const deduped = [...passthrough, ...byKey.values()].sort(
+    (a, b) => new Date(a.created_at ?? 0).getTime() - new Date(b.created_at ?? 0).getTime(),
+  );
+  const afterTaskCreates = deduped.filter((item) => item.type === 'create_task' && item.status !== 'synced').length;
+
+  if (__DEV__) {
+    console.log('[task-sync] queue create_task before/after count', {
+      before: beforeTaskCreates,
+      after: afterTaskCreates,
+    });
+  }
+
+  if (deduped.length !== queue.length) {
+    await writeSyncQueue(deduped);
+  }
+  return deduped;
 }
 
 async function updateWithOptionalColumnRetry(table, payload, remoteId, userId) {
@@ -378,9 +436,17 @@ async function processRemoteCreate(operation) {
   let payload = stripLocalFields({
     ...operation.payload,
     ...(local.data ?? {}),
-    id: undefined,
   });
-  delete payload.id;
+  if (!payload.id && local.remote_id) {
+    payload.id = local.remote_id;
+  }
+  if (operation.entity === 'task' && !payload.id) {
+    payload.id = createId();
+    await updateSyncOperation(operation.id, {
+      payload: { ...(operation.payload ?? {}), id: payload.id },
+      remote_id: payload.id,
+    });
+  }
   payload = normalizePayloadForTable(table, payload);
 
   if (payload.user_id && payload.created_at) {
@@ -409,6 +475,11 @@ async function processRemoteCreate(operation) {
     }
   }
 
+  if (__DEV__ && operation.entity === 'task') {
+    console.log('[task-sync] processing queued create_task id', payload.id ?? local.remote_id ?? operation.remote_id ?? null);
+    console.log('[task-sync] immediate remote upsert start id', payload.id ?? null);
+  }
+
   const { data, error } = await insertWithOptionalColumnRetry(table, payload);
   if (error) {
     if (__DEV__) {
@@ -417,12 +488,21 @@ async function processRemoteCreate(operation) {
         source: payload.source ?? null,
         message: error?.message ?? String(error),
       });
+      if (operation.entity === 'task') {
+        console.warn('[task-sync] immediate remote upsert error code/message', {
+          code: error?.code ?? null,
+          message: error?.message ?? String(error),
+        });
+      }
     }
     throw error;
   }
 
   await markLocalSynced(collectionKey, local.local_id, data.id, data);
   if (__DEV__) {
+    if (operation.entity === 'task') {
+      console.log('[task-sync] immediate remote upsert success id', data.id);
+    }
     console.log(`[sync] ${operation.entity} upsert success`, {
       source: payload.source ?? null,
     });
@@ -792,7 +872,7 @@ export async function processSyncQueue() {
       return { ok: true, synced: 0 };
     }
 
-    const queue = await getSyncQueue();
+    const queue = await dedupePendingCreateOperations(await getSyncQueue());
     const pending = queue.filter(shouldRetry).sort((a, b) => {
       return new Date(a.created_at ?? 0).getTime() - new Date(b.created_at ?? 0).getTime();
     });

@@ -139,6 +139,7 @@ export default function TaskInputScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const inputRef = useRef(null);
+  const savingRef = useRef(false);
   const { user } = useAuth();
 
   const [title, setTitle] = useState('');
@@ -264,6 +265,10 @@ export default function TaskInputScreen() {
   }
 
   async function onSaveDrafts() {
+    if (isSaving || savingRef.current) {
+      if (__DEV__) console.log('[task-create] duplicate submit blocked');
+      return;
+    }
     if (!user?.id) {
       setMessage('Sign in again to add tasks.');
       return;
@@ -279,6 +284,7 @@ export default function TaskInputScreen() {
       return;
     }
 
+    savingRef.current = true;
     setIsSaving(true);
     setMessage(null);
 
@@ -300,9 +306,11 @@ export default function TaskInputScreen() {
     try {
       await createTasksFromDrafts(rows, { userId: user.id, source: 'manual_input' });
       rows.forEach((task) => trackTaskCreated(user.id, task));
+      savingRef.current = false;
       setIsSaving(false);
       router.replace('/(app)');
     } catch (error) {
+      savingRef.current = false;
       setIsSaving(false);
       if (__DEV__) {
         console.warn('[input] add tasks failed:', error.message ?? error);

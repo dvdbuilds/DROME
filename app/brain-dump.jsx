@@ -308,6 +308,7 @@ export default function BrainDumpScreen() {
   const inputRef = useRef(null);
   const pickerInProgressRef = useRef(false);
   const analyzingAttachmentRef = useRef(false);
+  const savingRef = useRef(false);
   const { user } = useAuth();
 
   const [dumpText, setDumpText] = useState('');
@@ -1345,6 +1346,10 @@ export default function BrainDumpScreen() {
   }
 
   async function saveAcceptedItems() {
+    if (isSaving || savingRef.current) {
+      if (__DEV__) console.log('[task-create] duplicate submit blocked');
+      return;
+    }
     if (!user?.id) {
       setMessage('Sign in again to add tasks.');
       return;
@@ -1409,6 +1414,7 @@ export default function BrainDumpScreen() {
       return;
     }
 
+    savingRef.current = true;
     setIsSaving(true);
     setMessage(null);
 
@@ -1492,6 +1498,7 @@ export default function BrainDumpScreen() {
       }
       setMessage('Could not save on this device. Try again.');
     } finally {
+      savingRef.current = false;
       setIsSaving(false);
     }
   }

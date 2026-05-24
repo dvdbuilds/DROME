@@ -7,6 +7,7 @@ import { fonts } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { useAuth } from '@/utils/AuthContext';
 import { getRecentWorkSummary, restoreGlobalProgress } from '@/utils/globalProgress';
+import { formatDuration, getFlowStateStats } from '@/utils/flowState';
 import { trackEvent } from '@/utils/analytics';
 
 function progressValue(value, suffix = '') {
@@ -29,6 +30,7 @@ export default function InsightsScreen() {
   const { user } = useAuth();
   const [globalProgress, setGlobalProgress] = useState(null);
   const [recentWork, setRecentWork] = useState(null);
+  const [flowStateStats, setFlowStateStats] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
 
   const loadInsights = useCallback(async () => {
@@ -37,15 +39,20 @@ export default function InsightsScreen() {
       return;
     }
     setIsLoading(true);
-    const [nextProgress, nextRecentWork] = await Promise.all([
+    const [nextProgress, nextRecentWork, nextFlowStateStats] = await Promise.all([
       restoreGlobalProgress(user.id),
       getRecentWorkSummary(user.id),
+      getFlowStateStats(user.id),
     ]);
     setGlobalProgress(nextProgress);
     setRecentWork(nextRecentWork);
+    setFlowStateStats(nextFlowStateStats);
     setIsLoading(false);
     trackEvent('global_progress_viewed', {
       has_progress_data: hasProgressData(nextProgress),
+    });
+    trackEvent('flow_state_insights_viewed', {
+      has_flow_state_data: Number(nextFlowStateStats?.flow_state_count_7d ?? 0) > 0,
     });
   }, [user?.id]);
 
@@ -75,6 +82,24 @@ export default function InsightsScreen() {
       label: 'Rhythms Built',
       value: String(Number(globalProgress?.built_rhythm_count ?? 0) + Number(globalProgress?.locked_in_rhythm_count ?? 0)),
       copy: 'Built or Locked In rhythms',
+    },
+  ];
+  const hasFlowStateData = Number(flowStateStats?.flow_state_count_7d ?? 0) > 0;
+  const flowStateCards = [
+    {
+      label: 'Flow States this week',
+      value: String(Number(flowStateStats?.flow_state_count_7d ?? 0)),
+      copy: `${Number(flowStateStats?.completed_flow_states_7d ?? 0)} completed planned lock-ins`,
+    },
+    {
+      label: 'Minutes locked in',
+      value: formatDuration(flowStateStats?.flow_state_minutes_7d),
+      copy: 'over the last 7 days',
+    },
+    {
+      label: 'Average Flow State',
+      value: formatDuration(flowStateStats?.average_flow_state_minutes),
+      copy: `${Number(flowStateStats?.completed_rounds_7d ?? 0)} flow blocks finished`,
     },
   ];
 
@@ -119,6 +144,25 @@ export default function InsightsScreen() {
           {Number(recentWork?.rhythm_completed_count ?? 0)} rhythms completed
         </Text>
       </View>
+
+      <Text style={[styles.sectionTitle, { color: colors.text }]}>Flow State</Text>
+      {hasFlowStateData ? (
+        <View style={styles.progressGrid}>
+          {flowStateCards.map((card) => (
+            <View key={card.label} style={[styles.progressCard, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+              <Text style={[styles.progressLabel, { color: colors.textMuted }]}>{card.label}</Text>
+              <Text style={[styles.progressValue, { color: colors.text }]}>{card.value}</Text>
+              <Text style={[styles.progressCopy, { color: colors.textMuted }]}>{card.copy}</Text>
+            </View>
+          ))}
+        </View>
+      ) : (
+        <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+          <Text style={[styles.bodyText, { color: colors.textMuted }]}>
+            Start a Flow State to see your lock-in patterns.
+          </Text>
+        </View>
+      )}
     </ScrollView>
   );
 }

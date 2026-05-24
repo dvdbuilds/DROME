@@ -7,7 +7,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/utils/AuthContext';
 import { LOCAL_COLLECTIONS, getLocalItems, materializeLocalItem } from '@/utils/localStore';
-import { endFlowState, getActiveFlowState, startFlowState } from '@/utils/flowState';
+import { trackEvent } from '@/utils/analytics';
+import { endFlowState, formatDuration, formatTimerMode, getActiveFlowState, startFlowState } from '@/utils/flowState';
 
 const UI = {
   bg: '#030508',
@@ -37,7 +38,7 @@ const TIMER_OPTIONS = [
   {
     mode: 'pomodoro',
     label: 'Pomodoro',
-    subtext: '25 min flow · 5 min break · 4 rounds',
+    subtext: '25 min flow - 5 min break - 4 rounds',
     flowBlockMinutes: 25,
     breakMinutes: 5,
     rounds: 4,
@@ -45,7 +46,7 @@ const TIMER_OPTIONS = [
   {
     mode: 'deep_flow',
     label: 'Deep Flow',
-    subtext: '50 min flow · 10 min break · 2 rounds',
+    subtext: '50 min flow - 10 min break - 2 rounds',
     flowBlockMinutes: 50,
     breakMinutes: 10,
     rounds: 2,
@@ -75,8 +76,7 @@ function formatClockSeconds(secondsValue) {
 }
 
 function durationCopy(minutes) {
-  const value = Number(minutes ?? 0);
-  return value < 1 ? '<1 min' : `${value} min`;
+  return formatDuration(minutes);
 }
 
 function plannedTotalMinutes(flowBlockMinutes, breakMinutes, rounds) {
@@ -103,7 +103,7 @@ function timerSummary({ flowBlockMinutes, breakMinutes, rounds }) {
   const total = plannedTotalMinutes(flowBlockMinutes, breakMinutes, rounds);
   const blockCopy = `${rounds} flow ${rounds === 1 ? 'block' : 'blocks'}`;
   const breakCopy = breakCount === 0 ? 'no breaks' : `${breakCount} ${breakCount === 1 ? 'break' : 'breaks'}`;
-  return `${blockCopy} · ${breakCopy} · ${formatPlannedDuration(total)} total`;
+  return `${blockCopy} - ${breakCopy} - ${formatPlannedDuration(total)} total`;
 }
 
 function timerLabel(mode) {
@@ -236,6 +236,14 @@ function completionSummary(flow) {
   return `You finished ${rounds} flow ${rounds === 1 ? 'block' : 'blocks'}.`;
 }
 
+function completedTaskCopy(flow) {
+  return flow?.completed_task === true ? 'Task completed' : 'Task not marked complete';
+}
+
+function bucketCount(value) {
+  return String(Math.min(Number(value ?? 0), 5));
+}
+
 function endMetrics(flow, now) {
   const phase = flow?.current_phase ?? 'flow';
   const partialMinutes = Math.floor(phaseElapsedSeconds(flow, now) / 60);
@@ -285,6 +293,7 @@ export default function FlowStateScreen() {
   const insets = useSafeAreaInsets();
   const { user } = useAuth();
   const startInFlightRef = useRef(false);
+  const summaryViewedRef = useRef(false);
   const [activeFlow, setActiveFlow] = useState(null);
   const [endedSummary, setEndedSummary] = useState(null);
   const [activeTasks, setActiveTasks] = useState([]);
@@ -335,6 +344,23 @@ export default function FlowStateScreen() {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!endedSummary || summaryViewedRef.current) return;
+    summaryViewedRef.current = true;
+    trackEvent('flow_state_summary_viewed', {
+      timer_mode: endedSummary.timer_mode ?? 'open_ended',
+      duration_bucket: endedSummary.duration_minutes < 1
+        ? 'under_1m'
+        : endedSummary.duration_minutes < 15
+          ? '1_14m'
+          : endedSummary.duration_minutes < 60
+            ? '15_59m'
+            : '60m_plus',
+      completed_rounds_bucket: bucketCount(endedSummary.completed_rounds),
+      ended_reason: endedSummary.ended_reason ?? 'manual',
+    });
+  }, [endedSummary]);
 
   useEffect(() => {
     if (!isTimedFlow(activeFlow) || activeFlow?.ended_at || endedSummary) return;
@@ -445,6 +471,7 @@ export default function FlowStateScreen() {
       console.log('[flow-state] end success');
       setActiveFlow(ended);
       setEndedSummary(ended);
+      summaryViewedRef.current = false;
       setConfirmExitOpen(false);
     } finally {
       setIsEnding(false);
@@ -469,20 +496,56 @@ export default function FlowStateScreen() {
     setEndedSummary(null);
     setActiveFlow(null);
     setPhaseMessage(null);
+    summaryViewedRef.current = false;
   }
 
   if (endedSummary) {
     const completed = endedSummary.ended_reason === 'completed';
+    const timed = endedSummary.timer_mode !== 'open_ended';
     return (
       <View style={[styles.root, { paddingTop: insets.top + 28, paddingBottom: insets.bottom + 24 }]}>
         <Text style={styles.kicker}>Flow State</Text>
-        <Text style={styles.title}>{completed ? 'Flow State complete.' : 'Flow State ended'}</Text>
+        <Text style={styles.title}>{completed ? 'Flow State complete.' : 'Flow State ended.'}</Text>
         <Text style={styles.subtitle}>
           {completed ? completionSummary(endedSummary) : `You stayed with this for ${durationCopy(endedSummary.duration_minutes)}.`}
         </Text>
-        <Pressable style={styles.primaryButton} onPress={() => router.replace('/(app)')}>
-          <Text style={styles.primaryText}>Back to DROME</Text>
-        </Pressable>
+        <View style={styles.summaryGrid}>
+          <View style={styles.summaryCard}>
+            <Text style={styles.panelLabel}>Duration</Text>
+            <Text style={styles.summaryValue}>{durationCopy(endedSummary.duration_minutes)}</Text>
+          </View>
+          <View style={styles.summaryCard}>
+            <Text style={styles.panelLabel}>Timer</Text>
+            <Text style={styles.summaryValue}>{formatTimerMode(endedSummary.timer_mode)}</Text>
+          </View>
+          {timed ? (
+            <View style={styles.summaryCard}>
+              <Text style={styles.panelLabel}>Flow blocks</Text>
+              <Text style={styles.summaryValue}>{Number(endedSummary.completed_rounds ?? 0)}</Text>
+            </View>
+          ) : null}
+          {endedSummary.task_id ? (
+            <View style={styles.summaryCard}>
+              <Text style={styles.panelLabel}>Task</Text>
+              <Text style={styles.summaryValue}>{completedTaskCopy(endedSummary)}</Text>
+            </View>
+          ) : null}
+        </View>
+        <View style={styles.bottomActions}>
+          <Pressable style={styles.primaryButton} onPress={() => router.replace('/(app)')}>
+            <Text style={styles.primaryText}>Done</Text>
+          </Pressable>
+          <Pressable
+            style={[styles.secondaryButton, styles.fullWidthButton]}
+            onPress={() => {
+              setEndedSummary(null);
+              setActiveFlow(null);
+              setPhaseMessage(null);
+              summaryViewedRef.current = false;
+            }}>
+            <Text style={styles.secondaryText}>Start another</Text>
+          </Pressable>
+        </View>
       </View>
     );
   }
@@ -1027,6 +1090,29 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 17,
     marginTop: 8,
+  },
+  summaryGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginTop: 4,
+    marginBottom: 24,
+  },
+  summaryCard: {
+    width: '48%',
+    minHeight: 92,
+    borderRadius: 18,
+    backgroundColor: UI.panel,
+    borderWidth: 1,
+    borderColor: UI.border,
+    padding: 14,
+    justifyContent: 'space-between',
+  },
+  summaryValue: {
+    color: UI.text,
+    fontSize: 18,
+    fontWeight: '700',
+    marginTop: 10,
   },
   bottomActions: {
     marginTop: 'auto',

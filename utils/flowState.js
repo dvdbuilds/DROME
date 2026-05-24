@@ -71,6 +71,27 @@ function durationBucket(minutes) {
   return '60m_plus';
 }
 
+export function formatDuration(minutes) {
+  const value = Number(minutes ?? 0);
+  if (value < 1) return '<1 min';
+  const hours = Math.floor(value / 60);
+  const remainder = Math.round(value % 60);
+  if (!hours) return `${Math.round(value)} min`;
+  if (!remainder) return `${hours}h`;
+  return `${hours}h ${remainder}m`;
+}
+
+export function formatDurationFromSeconds(seconds) {
+  return formatDuration(Math.floor(Number(seconds ?? 0) / 60));
+}
+
+export function formatTimerMode(timerMode) {
+  if (timerMode === 'pomodoro') return 'Pomodoro';
+  if (timerMode === 'deep_flow') return 'Deep Flow';
+  if (timerMode === 'custom') return 'Custom';
+  return 'Open-ended';
+}
+
 function cleanLabel(value) {
   return String(value ?? '').trim() || null;
 }
@@ -438,6 +459,9 @@ export async function endFlowState(flowStateId, options = {}) {
       duration_bucket: durationBucket(ended.duration_minutes),
       completed_task: ended.completed_task,
       sound_choice: ended.sound_choice,
+      timer_mode: ended.timer_mode,
+      completed_rounds_bucket: String(Math.min(Number(ended.completed_rounds ?? 0), 5)),
+      ended_reason: ended.ended_reason,
       mode: 'solo',
     });
     return ended;
@@ -447,25 +471,59 @@ export async function endFlowState(flowStateId, options = {}) {
 }
 
 export async function getFlowStateStats(userId) {
-  if (!userId) return { flow_state_count: 0, duration_minutes: 0 };
+  const emptyStats = {
+    flow_state_count_7d: 0,
+    flow_state_minutes_7d: 0,
+    average_flow_state_minutes: 0,
+    completed_flow_states_7d: 0,
+    completed_rounds_7d: 0,
+  };
+  if (!userId) return emptyStats;
   const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
   const localRecent = await readJson(RECENT_FLOW_STATES_KEY, []);
-  let rows = localRecent.filter((item) => item?.user_id === userId && item.started_at >= since);
+  let rows = localRecent.filter(
+    (item) =>
+      item?.user_id === userId &&
+      item.started_at >= since &&
+      (item.ended_at || item.duration_minutes != null),
+  );
 
   if (await isOnline()) {
     const { data, error } = await supabase
       .from('flow_states')
-      .select('id, started_at, duration_minutes')
+      .select('id, started_at, ended_at, duration_minutes, completed_rounds, ended_reason')
       .eq('user_id', userId)
       .gte('started_at', since);
-    if (!error && Array.isArray(data)) rows = data;
+    if (!error && Array.isArray(data)) {
+      rows = data;
+    } else if (error?.code === '42703') {
+      const fallback = await supabase
+        .from('flow_states')
+        .select('id, started_at, ended_at, duration_minutes')
+        .eq('user_id', userId)
+        .gte('started_at', since);
+      if (!fallback.error && Array.isArray(fallback.data)) rows = fallback.data;
+    }
   }
 
-  return rows.reduce(
-    (stats, item) => ({
-      flow_state_count: stats.flow_state_count + 1,
-      duration_minutes: stats.duration_minutes + Number(item.duration_minutes ?? 0),
-    }),
-    { flow_state_count: 0, duration_minutes: 0 },
+  const endedRows = rows.filter((item) => item?.ended_at || item?.duration_minutes != null);
+  const totals = endedRows.reduce(
+    (stats, item) => {
+      const minutes = Number(item.duration_minutes ?? 0);
+      const completed = item.ended_reason === 'completed';
+      return {
+        flow_state_count_7d: stats.flow_state_count_7d + 1,
+        flow_state_minutes_7d: stats.flow_state_minutes_7d + minutes,
+        completed_flow_states_7d: stats.completed_flow_states_7d + (completed ? 1 : 0),
+        completed_rounds_7d: stats.completed_rounds_7d + Number(item.completed_rounds ?? 0),
+      };
+    },
+    emptyStats,
   );
+
+  return {
+    ...totals,
+    average_flow_state_minutes:
+      totals.flow_state_count_7d > 0 ? Math.round(totals.flow_state_minutes_7d / totals.flow_state_count_7d) : 0,
+  };
 }

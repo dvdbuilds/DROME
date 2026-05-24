@@ -48,6 +48,10 @@ const PUBLIC_ROOMS = [
 
 const DURATION_OPTIONS = [25, 45, 60];
 
+function normalizeInviteCode(value) {
+  return String(value ?? '').trim().toUpperCase().replace(/[\s-]+/g, '').replace(/[^A-Z0-9]/g, '');
+}
+
 export default function CircleScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -132,13 +136,17 @@ export default function CircleScreen() {
 
   async function joinPrivateRoom() {
     if (isWorking) return;
-    const code = inviteCode.trim();
+    const code = normalizeInviteCode(inviteCode);
     if (!code) {
-      setMessage('Enter room code.');
+      setMessage('Room not found.');
       return;
     }
     setIsWorking(true);
     setMessage(null);
+    trackEvent('circle_join_code_submitted', {
+      room_type: 'private',
+      visibility: 'private',
+    });
     try {
       const room = await joinCircleRoomByCode(code);
       router.push({ pathname: '/circle-room', params: { roomId: room.id } });
@@ -244,12 +252,13 @@ export default function CircleScreen() {
           <View style={styles.formCard}>
             <TextInput
               value={inviteCode}
-              onChangeText={(value) => setInviteCode(value.toUpperCase())}
+              onChangeText={(value) => setInviteCode(normalizeInviteCode(value))}
               autoCapitalize="characters"
-              placeholder="Enter room code"
+              placeholder="Enter invite code"
               placeholderTextColor={UI.faint}
               style={styles.input}
             />
+            <Text style={styles.helperText}>Ask your friend for their room code.</Text>
             <Pressable style={styles.primaryButton} onPress={joinPrivateRoom} disabled={isWorking}>
               <Text style={styles.primaryText}>Join CIRCLE</Text>
             </Pressable>
@@ -403,6 +412,12 @@ const styles = StyleSheet.create({
     fontSize: 10,
     textTransform: 'uppercase',
     letterSpacing: 1,
+  },
+  helperText: {
+    color: UI.muted,
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: -4,
   },
   durationRow: {
     flexDirection: 'row',

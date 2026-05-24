@@ -3,7 +3,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import * as Clipboard from 'expo-clipboard';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, RefreshControl, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/utils/AuthContext';
@@ -104,6 +104,16 @@ function roomTiming(room, now) {
     remainingSeconds,
     expired: elapsedSeconds >= durationSeconds,
   };
+}
+
+function normalizeInviteCode(value) {
+  return String(value ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function formatInviteCode(value) {
+  const code = normalizeInviteCode(value);
+  if (code.length <= 6) return code;
+  return code.replace(/(.{3})(?=.)/g, '$1-');
 }
 
 export default function CircleRoomScreen() {
@@ -241,9 +251,41 @@ export default function CircleRoomScreen() {
 
   async function copyInviteCode() {
     if (!room?.invite_code) return;
-    await Clipboard.setStringAsync(room.invite_code);
-    setCopyStatus('Copied');
-    setTimeout(() => setCopyStatus(''), 1600);
+    const code = normalizeInviteCode(room.invite_code);
+    try {
+      await Clipboard.setStringAsync(code);
+      setCopyStatus('Code copied.');
+      trackEvent('circle_invite_code_copied', {
+        room_type: room?.room_type ?? 'unknown',
+        visibility: room?.visibility ?? 'unknown',
+      });
+    } catch (error) {
+      if (__DEV__) {
+        console.warn('[circle] invite code copy skipped', error?.message ?? error);
+      }
+      setCopyStatus('Copy this code manually.');
+    }
+    setTimeout(() => setCopyStatus(''), 1800);
+  }
+
+  async function shareInvite() {
+    if (!room?.invite_code) return;
+    const code = normalizeInviteCode(room.invite_code);
+    try {
+      const result = await Share.share({
+        message: `Join my DROME CIRCLE room: ${room?.title ?? 'CIRCLE'}\n\nCode: ${code}\n\nOpen DROME -> CIRCLE -> Join with code.`,
+      });
+      if (result?.action !== Share.dismissedAction) {
+        trackEvent('circle_invite_shared', {
+          room_type: room?.room_type ?? 'unknown',
+          visibility: room?.visibility ?? 'unknown',
+        });
+      }
+    } catch (error) {
+      if (__DEV__) {
+        console.warn('[circle] invite share skipped', error?.message ?? error);
+      }
+    }
   }
 
   function replaceParticipant(participant) {
@@ -452,15 +494,28 @@ export default function CircleRoomScreen() {
         {room ? `${room.duration_minutes} min - ${roomStatusLabel(room.status)}` : 'Quiet room'}
       </Text>
 
-      {room?.invite_code ? (
+      {room?.visibility === 'private' && room?.invite_code ? (
         <View style={styles.inviteCard}>
-          <View>
-            <Text style={styles.cardLabel}>Invite code</Text>
-            <Text style={styles.inviteCode}>{room.invite_code}</Text>
+          <View style={styles.inviteTop}>
+            <View>
+              <Text style={styles.inviteTitle}>Invite people</Text>
+              <Text style={styles.inviteCopy}>Send this code to someone you want to lock in with.</Text>
+            </View>
+            <Feather name="send" size={18} color={UI.blue} />
           </View>
-          <Pressable style={styles.copyButton} onPress={copyInviteCode}>
-            <Text style={styles.copyButtonText}>{copyStatus || 'Copy code'}</Text>
-          </Pressable>
+          <View style={styles.inviteCodePanel}>
+            <Text style={styles.cardLabel}>Invite code</Text>
+            <Text style={styles.inviteCode}>{formatInviteCode(room.invite_code)}</Text>
+          </View>
+          <View style={styles.inviteActions}>
+            <Pressable style={styles.copyButton} onPress={copyInviteCode}>
+              <Text style={styles.copyButtonText}>{copyStatus || 'Copy code'}</Text>
+            </Pressable>
+            <Pressable style={styles.shareButton} onPress={shareInvite}>
+              <Feather name="share-2" size={14} color={UI.text} />
+              <Text style={styles.shareButtonText}>Share invite</Text>
+            </Pressable>
+          </View>
         </View>
       ) : null}
 
@@ -747,10 +802,31 @@ const styles = StyleSheet.create({
     backgroundColor: UI.panel,
     padding: 15,
     marginBottom: 14,
+    gap: 14,
+  },
+  inviteTop: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
+  },
+  inviteTitle: {
+    color: UI.text,
+    fontSize: 17,
+    fontWeight: '800',
+  },
+  inviteCopy: {
+    color: UI.muted,
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: 5,
+  },
+  inviteCodePanel: {
+    borderRadius: 15,
+    borderWidth: 1,
+    borderColor: 'rgba(134, 183, 255, 0.22)',
+    backgroundColor: 'rgba(134, 183, 255, 0.08)',
+    padding: 13,
   },
   cardLabel: {
     color: UI.faint,
@@ -765,9 +841,13 @@ const styles = StyleSheet.create({
     letterSpacing: 2,
     marginTop: 6,
   },
+  inviteActions: {
+    flexDirection: 'row',
+    gap: 10,
+  },
   copyButton: {
-    minWidth: 92,
-    height: 38,
+    flex: 1,
+    minHeight: 42,
     borderRadius: 13,
     borderWidth: 1,
     borderColor: 'rgba(134, 183, 255, 0.36)',
@@ -777,6 +857,24 @@ const styles = StyleSheet.create({
   },
   copyButtonText: {
     color: UI.blue,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  shareButton: {
+    flex: 1,
+    minHeight: 42,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: UI.border,
+    backgroundColor: UI.panelSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row',
+    gap: 7,
+    paddingHorizontal: 12,
+  },
+  shareButtonText: {
+    color: UI.text,
     fontSize: 12,
     fontWeight: '700',
   },

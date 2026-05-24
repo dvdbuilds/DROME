@@ -671,7 +671,7 @@ export default function RhythmsScreen() {
       setRhythms((current) => {
         const preventedEmptyFlicker = current.length > 0 && dedupedRhythms.length === 0;
         if (__DEV__) {
-          console.log('[rhythms-ui] prevented empty flicker', preventedEmptyFlicker);
+          if (__DEV__) console.log('[rhythms-ui] prevented empty flicker', preventedEmptyFlicker);
         }
         return preventedEmptyFlicker ? current : dedupedRhythms;
       });
@@ -709,7 +709,7 @@ export default function RhythmsScreen() {
   const showInitialLoading = isLoading && dedupedRhythms.length === 0;
 
   if (__DEV__) {
-    console.log('[rhythms-ui] render rhythm count', dedupedRhythms.length);
+    if (__DEV__) console.log('[rhythms-ui] render rhythm count', dedupedRhythms.length);
   }
 
   function resetEditSheetState() {

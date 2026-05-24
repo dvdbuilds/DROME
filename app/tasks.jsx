@@ -142,7 +142,7 @@ export default function TasksScreen() {
         updated_at: patch.updated_at ?? new Date().toISOString(),
       };
       if (__DEV__) {
-        console.log('[task-edit] task updated', {
+        if (__DEV__) console.log('[task-edit] task updated', {
           taskId,
           changedFields: Object.keys(patch),
         });

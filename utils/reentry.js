@@ -9,7 +9,7 @@ export async function ensureUserActivityRow(user) {
     return null;
   }
 
-  console.log('[reentry] ensure user id:', userId);
+  if (__DEV__) console.log('[reentry] ensure user id:', userId);
 
   const now = new Date().toISOString();
   const { data: existing, error: selectError } = await supabase
@@ -22,7 +22,7 @@ export async function ensureUserActivityRow(user) {
     throw selectError;
   }
 
-  console.log('[reentry] existing last_active_at:', existing?.last_active_at ?? null);
+  if (__DEV__) console.log('[reentry] existing last_active_at:', existing?.last_active_at ?? null);
 
   if (!existing) {
     const { data, error } = await supabase
@@ -39,7 +39,7 @@ export async function ensureUserActivityRow(user) {
       throw error;
     }
 
-    console.log('[reentry] initialized last_active_at:', data?.last_active_at ?? now);
+    if (__DEV__) console.log('[reentry] initialized last_active_at:', data?.last_active_at ?? now);
     return data;
   }
 
@@ -55,7 +55,7 @@ export async function ensureUserActivityRow(user) {
       throw error;
     }
 
-    console.log('[reentry] initialized last_active_at:', data?.last_active_at ?? now);
+    if (__DEV__) console.log('[reentry] initialized last_active_at:', data?.last_active_at ?? now);
     return data;
   }
 
@@ -67,7 +67,7 @@ export async function getLastActiveAt(userId) {
     return null;
   }
 
-  console.log('[reentry] getLastActiveAt user id:', userId);
+  if (__DEV__) console.log('[reentry] getLastActiveAt user id:', userId);
 
   const { data, error } = await supabase
     .from('users')
@@ -79,7 +79,7 @@ export async function getLastActiveAt(userId) {
     throw error;
   }
 
-  console.log('[reentry] getLastActiveAt value:', data?.last_active_at ?? null);
+  if (__DEV__) console.log('[reentry] getLastActiveAt value:', data?.last_active_at ?? null);
   return data?.last_active_at ?? null;
 }
 
@@ -98,7 +98,7 @@ export function getHoursSinceLastActive(lastActiveAt) {
 
 export async function shouldShowReentry(userId) {
   const lastActiveAt = await getLastActiveAt(userId);
-  console.log('[reentry] shouldShowReentry last_active_at:', lastActiveAt);
+  if (__DEV__) console.log('[reentry] shouldShowReentry last_active_at:', lastActiveAt);
 
   if (!lastActiveAt) {
     return false;
@@ -113,7 +113,7 @@ export async function updateLastActiveAt(userId) {
   }
 
   const lastActiveAt = new Date().toISOString();
-  console.log('[reentry] updateLastActiveAt user id:', userId);
+  if (__DEV__) console.log('[reentry] updateLastActiveAt user id:', userId);
 
   const { data, error } = await supabase
     .from('users')
@@ -139,11 +139,11 @@ export async function updateLastActiveAt(userId) {
       throw retryError;
     }
 
-    console.log('[reentry] updateLastActiveAt value:', retryData?.last_active_at ?? lastActiveAt);
+    if (__DEV__) console.log('[reentry] updateLastActiveAt value:', retryData?.last_active_at ?? lastActiveAt);
     return { ok: true, lastActiveAt: retryData?.last_active_at ?? lastActiveAt };
   }
 
-  console.log('[reentry] updateLastActiveAt value:', data?.last_active_at ?? lastActiveAt);
+  if (__DEV__) console.log('[reentry] updateLastActiveAt value:', data?.last_active_at ?? lastActiveAt);
 
   return { ok: true, lastActiveAt: data?.last_active_at ?? lastActiveAt };
 }

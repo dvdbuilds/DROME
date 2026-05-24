@@ -46,7 +46,7 @@ export function normalizeRhythmTiming(draft = {}) {
   }
 
   if (__DEV__) {
-    console.log('[sync] rhythm timing normalized', {
+    if (__DEV__) console.log('[sync] rhythm timing normalized', {
       preferred_time: preferredTime,
       hasScheduledTime: Boolean(scheduledTime),
     });
@@ -104,9 +104,9 @@ export function normalizeRhythmDraft(draft = {}, options = {}) {
 export async function createRhythmFromDraft(draft, options = {}) {
   const payload = normalizeRhythmDraft(draft, options);
   if (__DEV__) {
-    console.log('[sync] createRhythmFromDraft called');
-    console.log('[sync] rhythm draft source', payload.source);
-    console.log('[sync] rhythm has user id', Boolean(options.userId));
+    if (__DEV__) console.log('[sync] createRhythmFromDraft called');
+    if (__DEV__) console.log('[sync] rhythm draft source', payload.source);
+    if (__DEV__) console.log('[sync] rhythm has user id', Boolean(options.userId));
   }
 
   if (!payload.title) {
@@ -116,8 +116,8 @@ export async function createRhythmFromDraft(draft, options = {}) {
   const created = await createRhythm(options.userId, payload);
   void ensureProgressForAllRhythms(options.userId, [created]);
   if (__DEV__) {
-    console.log('[sync] rhythm local save success');
-    console.log('[sync] rhythm saved', {
+    if (__DEV__) console.log('[sync] rhythm local save success');
+    if (__DEV__) console.log('[sync] rhythm saved', {
       local: true,
       remoteQueuedOrSaved: true,
       source: payload.source,

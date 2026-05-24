@@ -125,8 +125,8 @@ export async function analyzeBrainDumpWithClaude(text, options = {}) {
   try {
     const functionName = 'ai-brain-dump';
     if (__DEV__) {
-      console.log('[brain-dump] invoking function', { functionName });
-      console.log('[aiClient] calling ai-brain-dump', {
+      if (__DEV__) console.log('[brain-dump] invoking function', { functionName });
+      if (__DEV__) console.log('[aiClient] calling ai-brain-dump', {
         premium: options.isPremium === true,
         textLength: String(text ?? '').length,
       });
@@ -143,12 +143,12 @@ export async function analyzeBrainDumpWithClaude(text, options = {}) {
     const { data, error } = await Promise.race([request, timeout(AI_TIMEOUT_MS)]);
 
     if (__DEV__) {
-      console.log('[brain-dump] invoke returned', {
+      if (__DEV__) console.log('[brain-dump] invoke returned', {
         hasData: Boolean(data),
         hasError: Boolean(error),
         errorMessage: error?.message || null,
       });
-      console.log('[aiClient] ai-brain-dump response', {
+      if (__DEV__) console.log('[aiClient] ai-brain-dump response', {
         hasData: Boolean(data),
         hasError: Boolean(error),
         errorType: data?.error_type ?? data?.reason_type ?? null,
@@ -219,7 +219,7 @@ function normalizeBreakdownSteps(value) {
 export async function getBreakdownWithClaude(task, userProfile = {}, options = {}) {
   try {
     if (__DEV__) {
-      console.log('[aiClient] calling get-breakdown', {
+      if (__DEV__) console.log('[aiClient] calling get-breakdown', {
         premium: options.isPremium === true,
         category: task?.category ?? null,
         difficulty: task?.difficulty ?? null,
@@ -265,7 +265,7 @@ export async function getBreakdownWithClaude(task, userProfile = {}, options = {
     const { data, error } = await Promise.race([request, timeout(AI_TIMEOUT_MS)]);
 
     if (__DEV__) {
-      console.log('[aiClient] get-breakdown response', {
+      if (__DEV__) console.log('[aiClient] get-breakdown response', {
         hasData: Boolean(data),
         hasError: Boolean(error),
         errorType: data?.error_type ?? data?.reason_type ?? null,
@@ -323,7 +323,7 @@ export async function parseRhythmWithClaude(text, source = 'rhythm_nlp', options
   try {
     const detectedSegments = detectRecurringSegments(text);
     if (__DEV__) {
-      console.log('[aiClient] calling parse-rhythm', {
+      if (__DEV__) console.log('[aiClient] calling parse-rhythm', {
         premium: options.isPremium === true,
         source,
         textLength: String(text ?? '').length,
@@ -344,7 +344,7 @@ export async function parseRhythmWithClaude(text, source = 'rhythm_nlp', options
     const { data, error } = await Promise.race([request, timeout(AI_TIMEOUT_MS)]);
 
     if (__DEV__) {
-      console.log('[aiClient] parse-rhythm response', {
+      if (__DEV__) console.log('[aiClient] parse-rhythm response', {
         hasData: Boolean(data),
         hasError: Boolean(error),
         errorType: data?.error_type ?? data?.reason_type ?? null,

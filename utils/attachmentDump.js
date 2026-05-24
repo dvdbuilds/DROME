@@ -81,7 +81,7 @@ function normalizeDocumentAsset(asset) {
 
 export async function pickImageFromCamera() {
   if (__DEV__) {
-    console.log('[attachment] opening camera');
+    if (__DEV__) console.log('[attachment] opening camera');
   }
   const result = await ImagePicker.launchCameraAsync({
     allowsEditing: false,
@@ -91,7 +91,7 @@ export async function pickImageFromCamera() {
   });
 
   if (__DEV__) {
-    console.log('[attachment] camera result canceled', result.canceled === true);
+    if (__DEV__) console.log('[attachment] camera result canceled', result.canceled === true);
   }
 
   if (result.canceled) {
@@ -103,7 +103,7 @@ export async function pickImageFromCamera() {
 
 export async function pickImageFromGallery() {
   if (__DEV__) {
-    console.log('[attachment] opening image library');
+    if (__DEV__) console.log('[attachment] opening image library');
   }
   const result = await ImagePicker.launchImageLibraryAsync({
     allowsEditing: false,
@@ -114,8 +114,8 @@ export async function pickImageFromGallery() {
   });
 
   if (__DEV__) {
-    console.log('[attachment] gallery result canceled', result.canceled === true);
-    console.log('[attachment] image picker result', {
+    if (__DEV__) console.log('[attachment] gallery result canceled', result.canceled === true);
+    if (__DEV__) console.log('[attachment] image picker result', {
       canceled: result.canceled === true,
       assetCount: Array.isArray(result.assets) ? result.assets.length : 0,
     });
@@ -130,7 +130,7 @@ export async function pickImageFromGallery() {
 
 export async function pickFile() {
   if (__DEV__) {
-    console.log('[attachment] opening document picker');
+    if (__DEV__) console.log('[attachment] opening document picker');
   }
   const result = await DocumentPicker.getDocumentAsync({
     copyToCacheDirectory: true,
@@ -145,8 +145,8 @@ export async function pickFile() {
   });
 
   if (__DEV__) {
-    console.log('[attachment] document result canceled', result.canceled === true);
-    console.log('[attachment] document picker result', {
+    if (__DEV__) console.log('[attachment] document result canceled', result.canceled === true);
+    if (__DEV__) console.log('[attachment] document picker result', {
       canceled: result.canceled === true,
       assetCount: Array.isArray(result.assets) ? result.assets.length : 0,
     });
@@ -161,7 +161,7 @@ export async function pickFile() {
 
 export function validateAttachment(file) {
   if (__DEV__) {
-    console.log('[attachment] validate start', {
+    if (__DEV__) console.log('[attachment] validate start', {
       hasFile: Boolean(file),
       source: file?.source ?? null,
       fileType: file?.mimeType ?? null,
@@ -170,7 +170,7 @@ export function validateAttachment(file) {
 
   if (!file?.uri) {
     if (__DEV__) {
-      console.log('[attachment] validation result', { ok: false, error_type: 'missing_file' });
+      if (__DEV__) console.log('[attachment] validation result', { ok: false, error_type: 'missing_file' });
     }
     return { ok: false, reasonType: 'missing_file', message: 'Choose a file to analyze.' };
   }
@@ -184,7 +184,7 @@ export function validateAttachment(file) {
 
   if (isDoc) {
     if (__DEV__) {
-      console.log('[attachment] validation result', { ok: false, error_type: 'unsupported_file' });
+      if (__DEV__) console.log('[attachment] validation result', { ok: false, error_type: 'unsupported_file' });
     }
     return {
       ok: false,
@@ -195,7 +195,7 @@ export function validateAttachment(file) {
 
   if (!SUPPORTED_EXTENSIONS.has(extension) && !isImage && !isPdf && !isText) {
     if (__DEV__) {
-      console.log('[attachment] validation result', { ok: false, error_type: 'unsupported_file' });
+      if (__DEV__) console.log('[attachment] validation result', { ok: false, error_type: 'unsupported_file' });
     }
     return {
       ok: false,
@@ -208,26 +208,26 @@ export function validateAttachment(file) {
   if (size > 0) {
     if (isImage && size > IMAGE_MAX_BYTES) {
       if (__DEV__) {
-        console.log('[attachment] validation result', { ok: false, error_type: 'file_too_large' });
+        if (__DEV__) console.log('[attachment] validation result', { ok: false, error_type: 'file_too_large' });
       }
       return { ok: false, reasonType: 'file_too_large', message: 'This file is too large to analyze.' };
     }
     if (isPdf && size > PDF_MAX_BYTES) {
       if (__DEV__) {
-        console.log('[attachment] validation result', { ok: false, error_type: 'file_too_large' });
+        if (__DEV__) console.log('[attachment] validation result', { ok: false, error_type: 'file_too_large' });
       }
       return { ok: false, reasonType: 'file_too_large', message: 'This file is too large to analyze.' };
     }
     if (isText && size > TEXT_MAX_BYTES) {
       if (__DEV__) {
-        console.log('[attachment] validation result', { ok: false, error_type: 'file_too_large' });
+        if (__DEV__) console.log('[attachment] validation result', { ok: false, error_type: 'file_too_large' });
       }
       return { ok: false, reasonType: 'file_too_large', message: 'This file is too large to analyze.' };
     }
   }
 
   if (__DEV__) {
-    console.log('[attachment] validation result', { ok: true, error_type: null });
+    if (__DEV__) console.log('[attachment] validation result', { ok: true, error_type: null });
   }
 
   return {
@@ -251,7 +251,7 @@ export async function prepareAttachmentForUpload(file) {
   const validation = validateAttachment(file);
   if (!validation.ok) {
     if (__DEV__) {
-      console.log('[attachment] validation result', {
+      if (__DEV__) console.log('[attachment] validation result', {
         ok: false,
         error_type: validation.reasonType,
       });
@@ -261,12 +261,12 @@ export async function prepareAttachmentForUpload(file) {
 
   const attachment = validation.file;
   if (__DEV__) {
-    console.log('[attachment] preparing payload');
+    if (__DEV__) console.log('[attachment] preparing payload');
   }
 
   if (attachment.type === 'pdf') {
     if (__DEV__) {
-      console.log('[attachment] payload ready', {
+      if (__DEV__) console.log('[attachment] payload ready', {
         file_type: attachment.mimeType,
         has_base64: false,
         has_text: false,
@@ -289,7 +289,7 @@ export async function prepareAttachmentForUpload(file) {
       const fileBase64 = attachment.base64 || (await nativeFile.base64());
       if (!fileBase64) {
         if (__DEV__) {
-          console.log('[attachment] validation result', { ok: false, error_type: 'invalid_image' });
+          if (__DEV__) console.log('[attachment] validation result', { ok: false, error_type: 'invalid_image' });
         }
         return {
           ok: false,
@@ -298,7 +298,7 @@ export async function prepareAttachmentForUpload(file) {
         };
       }
       if (__DEV__) {
-        console.log('[attachment] payload ready', {
+        if (__DEV__) console.log('[attachment] payload ready', {
           file_type: attachment.mimeType,
           has_base64: true,
           has_text: false,
@@ -319,7 +319,7 @@ export async function prepareAttachmentForUpload(file) {
     if (attachment.type === 'text') {
       const fileText = (await nativeFile.text()).slice(0, 12000);
       if (__DEV__) {
-        console.log('[attachment] payload ready', {
+        if (__DEV__) console.log('[attachment] payload ready', {
           file_type: attachment.mimeType,
           has_base64: false,
           has_text: Boolean(fileText),
@@ -338,7 +338,7 @@ export async function prepareAttachmentForUpload(file) {
     }
 
     if (__DEV__) {
-      console.log('[attachment] validation result', { ok: false, error_type: 'unsupported_file' });
+      if (__DEV__) console.log('[attachment] validation result', { ok: false, error_type: 'unsupported_file' });
     }
     return {
       ok: false,
@@ -361,7 +361,7 @@ export async function analyzeAttachmentForTasks(file, userId, isPremiumUser = tr
   const validation = validateAttachment(file);
   if (!validation.ok) {
     if (__DEV__) {
-      console.log('[attachment] validation result', {
+      if (__DEV__) console.log('[attachment] validation result', {
         ok: false,
         error_type: validation.reasonType,
       });
@@ -373,7 +373,7 @@ export async function analyzeAttachmentForTasks(file, userId, isPremiumUser = tr
     const prepared = await prepareAttachmentForUpload(validation.file);
     if (!prepared.ok) {
       if (__DEV__) {
-        console.log('[attachment] validation result', {
+        if (__DEV__) console.log('[attachment] validation result', {
           ok: false,
           error_type: prepared.reasonType,
         });
@@ -382,8 +382,8 @@ export async function analyzeAttachmentForTasks(file, userId, isPremiumUser = tr
     }
 
     if (__DEV__) {
-      console.log('[attachment] invoke analyze-attachment-dump');
-      console.log('[attachment] invoking analyze-attachment-dump');
+      if (__DEV__) console.log('[attachment] invoke analyze-attachment-dump');
+      if (__DEV__) console.log('[attachment] invoking analyze-attachment-dump');
     }
 
     const { data, error } = await supabase.functions.invoke('analyze-attachment-dump', {
@@ -396,7 +396,7 @@ export async function analyzeAttachmentForTasks(file, userId, isPremiumUser = tr
     });
 
     if (__DEV__) {
-      console.log('[attachment] invoke returned', {
+      if (__DEV__) console.log('[attachment] invoke returned', {
         hasData: Boolean(data),
         hasError: Boolean(error),
         errorMessage: error?.message ?? null,

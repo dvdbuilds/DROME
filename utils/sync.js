@@ -169,7 +169,7 @@ function sanitizeRhythmRemotePayload(payload = {}) {
   next.scheduled_time = scheduledTime;
 
   if (__DEV__) {
-    console.log('[sync] rhythm final remote payload timing', {
+    if (__DEV__) console.log('[sync] rhythm final remote payload timing', {
       preferred_time: next.preferred_time,
       scheduled_time: next.scheduled_time,
       scheduled_time_type: typeof next.scheduled_time,
@@ -202,7 +202,7 @@ async function insertWithOptionalColumnRetry(table, payload) {
 
   for (let attempt = 0; attempt < 32; attempt += 1) {
     if (__DEV__ && table === 'rhythms') {
-      console.log('[sync] rhythm remote insert start', {
+      if (__DEV__) console.log('[sync] rhythm remote insert start', {
         table,
         source: cleanPayload.source ?? null,
         hasUserId: Boolean(cleanPayload.user_id),
@@ -215,7 +215,7 @@ async function insertWithOptionalColumnRetry(table, payload) {
     const { data, error } = await query.select('*').single();
     if (!error) {
       if (__DEV__ && table === 'rhythms') {
-        console.log('[sync] rhythm remote insert success', {
+        if (__DEV__) console.log('[sync] rhythm remote insert success', {
           source: cleanPayload.source ?? null,
         });
       }
@@ -288,7 +288,7 @@ async function dedupePendingCreateOperations(queue) {
   const afterTaskCreates = deduped.filter((item) => item.type === 'create_task' && item.status !== 'synced').length;
 
   if (__DEV__) {
-    console.log('[task-sync] queue create_task before/after count', {
+    if (__DEV__) console.log('[task-sync] queue create_task before/after count', {
       before: beforeTaskCreates,
       after: afterTaskCreates,
     });
@@ -352,7 +352,7 @@ async function remoteRecordExists(table, remoteId, userId) {
 
   if (!error) {
     if (__DEV__ && table === 'rhythms' && !data?.id) {
-      console.log('[sync] rhythm remote id not found; insert will run');
+      if (__DEV__) console.log('[sync] rhythm remote id not found; insert will run');
     }
     return Boolean(data?.id);
   }
@@ -422,7 +422,7 @@ async function processRemoteCreate(operation) {
 
   if (local.remote_id && (await remoteRecordExists(table, local.remote_id, local.user_id))) {
     if (__DEV__ && operation.entity === 'rhythm') {
-      console.log('[sync] rhythm remote insert skipped; existing remote row found');
+      if (__DEV__) console.log('[sync] rhythm remote insert skipped; existing remote row found');
     }
     await markLocalSynced(collectionKey, local.local_id, local.remote_id, local.data);
     await updateSyncOperation(operation.id, {
@@ -476,8 +476,8 @@ async function processRemoteCreate(operation) {
   }
 
   if (__DEV__ && operation.entity === 'task') {
-    console.log('[task-sync] processing queued create_task id', payload.id ?? local.remote_id ?? operation.remote_id ?? null);
-    console.log('[task-sync] immediate remote upsert start id', payload.id ?? null);
+    if (__DEV__) console.log('[task-sync] processing queued create_task id', payload.id ?? local.remote_id ?? operation.remote_id ?? null);
+    if (__DEV__) console.log('[task-sync] immediate remote upsert start id', payload.id ?? null);
   }
 
   const { data, error } = await insertWithOptionalColumnRetry(table, payload);
@@ -501,9 +501,9 @@ async function processRemoteCreate(operation) {
   await markLocalSynced(collectionKey, local.local_id, data.id, data);
   if (__DEV__) {
     if (operation.entity === 'task') {
-      console.log('[task-sync] immediate remote upsert success id', data.id);
+      if (__DEV__) console.log('[task-sync] immediate remote upsert success id', data.id);
     }
-    console.log(`[sync] ${operation.entity} upsert success`, {
+    if (__DEV__) console.log(`[sync] ${operation.entity} upsert success`, {
       source: payload.source ?? null,
     });
   }
@@ -636,7 +636,7 @@ async function repairQueuedRhythmOperation(operation) {
   if (changed) {
     await updateSyncOperation(operation.id, { payload: repairedPayload });
     if (__DEV__) {
-      console.log('[sync] repaired queued rhythm timing', {
+      if (__DEV__) console.log('[sync] repaired queued rhythm timing', {
         preferred_time: repairedPayload.preferred_time,
         hasScheduledTime: Boolean(repairedPayload.scheduled_time),
       });
@@ -984,7 +984,7 @@ export async function restoreCloudData(userId) {
 
   try {
     if (__DEV__) {
-      console.log('[sync] user id', userId);
+      if (__DEV__) console.log('[sync] user id', userId);
     }
     const [tasks, rhythms] = await Promise.all([
       restoreCollectionFromSupabase({
@@ -1002,13 +1002,13 @@ export async function restoreCloudData(userId) {
     ]);
 
     if (__DEV__) {
-      console.log('[sync] local task count', tasks.localCount);
-      console.log('[sync] remote task count', tasks.remoteCount);
-      console.log('[sync] local rhythm count', rhythms.localCount);
-      console.log('[sync] remote rhythm count', rhythms.remoteCount);
-      console.log('[sync] restored tasks count', tasks.restored);
-      console.log('[sync] restored rhythms count', rhythms.restored);
-      console.log('[sync] rhythm remote restored count', rhythms.restored);
+      if (__DEV__) console.log('[sync] local task count', tasks.localCount);
+      if (__DEV__) console.log('[sync] remote task count', tasks.remoteCount);
+      if (__DEV__) console.log('[sync] local rhythm count', rhythms.localCount);
+      if (__DEV__) console.log('[sync] remote rhythm count', rhythms.remoteCount);
+      if (__DEV__) console.log('[sync] restored tasks count', tasks.restored);
+      if (__DEV__) console.log('[sync] restored rhythms count', rhythms.restored);
+      if (__DEV__) console.log('[sync] rhythm remote restored count', rhythms.restored);
     }
 
     const restoredRhythmItems = (await getLocalItems(LOCAL_COLLECTIONS.rhythms, userId)).map(materializeLocalItem);
@@ -1029,8 +1029,8 @@ export async function restoreCloudData(userId) {
     ]);
 
     if (__DEV__) {
-      console.log('[sync] requeued pending task creates', queuedTasks);
-      console.log('[sync] requeued pending rhythm creates', queuedRhythms);
+      if (__DEV__) console.log('[sync] requeued pending task creates', queuedTasks);
+      if (__DEV__) console.log('[sync] requeued pending rhythm creates', queuedRhythms);
     }
 
     void processSyncQueue();

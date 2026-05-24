@@ -11,7 +11,6 @@ export function initSentry(): void {
 
   Sentry.init({
     dsn: env.sentryDsn,
-    enableInExpoDevelopment: false,
     tracesSampleRate: __DEV__ ? 0 : 0.2,
     debug: __DEV__,
   });

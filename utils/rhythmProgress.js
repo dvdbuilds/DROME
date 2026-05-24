@@ -207,9 +207,9 @@ export function calculateRhythmConsistencyRate(rhythm, completions = [], now = n
   const completedCount = Math.min(completionWindow(completions, start, now).length, eligibleCount);
   const consistencyRate = eligibleCount > 0 ? Math.round((completedCount / eligibleCount) * 100) : null;
   if (__DEV__) {
-    console.log('[rhythm-progress] eligible count', eligibleCount);
-    console.log('[rhythm-progress] completed count', completedCount);
-    console.log('[rhythm-progress] consistency rate', consistencyRate);
+    if (__DEV__) console.log('[rhythm-progress] eligible count', eligibleCount);
+    if (__DEV__) console.log('[rhythm-progress] completed count', completedCount);
+    if (__DEV__) console.log('[rhythm-progress] consistency rate', consistencyRate);
   }
   return {
     consistency_rate_30d: consistencyRate,
@@ -650,8 +650,8 @@ export async function ensureProgressForAllRhythms(userId, rhythms = []) {
     void syncRhythmProgressToSupabase(item);
   });
   if (__DEV__) {
-    console.log('[rhythm-progress] created missing progress count', createdMissing);
-    console.log('[rhythm-progress] backfill complete');
+    if (__DEV__) console.log('[rhythm-progress] created missing progress count', createdMissing);
+    if (__DEV__) console.log('[rhythm-progress] backfill complete');
   }
   merged.forEach((item) => {
     trackEvent('rhythm_progress_updated', {

@@ -293,12 +293,12 @@ export async function calculateGlobalProgress(userId) {
     userId,
   );
   if (__DEV__) {
-    console.log('[global-progress] consistent days 30d', metrics.consistent_days_30d);
-    console.log('[global-progress] consistency rate', metrics.overall_consistency_rate_30d);
-    console.log('[global-progress] compounding score', metrics.compounding_score);
-    console.log('[global-progress] personal best', metrics.global_personal_best_days);
-    console.log('[global-progress] built rhythm count', metrics.built_rhythm_count);
-    console.log('[global-progress] locked in rhythm count', metrics.locked_in_rhythm_count);
+    if (__DEV__) console.log('[global-progress] consistent days 30d', metrics.consistent_days_30d);
+    if (__DEV__) console.log('[global-progress] consistency rate', metrics.overall_consistency_rate_30d);
+    if (__DEV__) console.log('[global-progress] compounding score', metrics.compounding_score);
+    if (__DEV__) console.log('[global-progress] personal best', metrics.global_personal_best_days);
+    if (__DEV__) console.log('[global-progress] built rhythm count', metrics.built_rhythm_count);
+    if (__DEV__) console.log('[global-progress] locked in rhythm count', metrics.locked_in_rhythm_count);
   }
   await writeJson(storageKey(GLOBAL_PROGRESS_PREFIX, userId), metrics);
   void syncGlobalProgressToSupabase(metrics);

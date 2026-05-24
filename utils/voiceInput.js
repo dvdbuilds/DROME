@@ -144,7 +144,7 @@ export async function transcribeVoiceDump(audioUri, metadata = {}) {
     });
 
     if (__DEV__) {
-      console.log('[voice] transcribe-voice-dump returned', {
+      if (__DEV__) console.log('[voice] transcribe-voice-dump returned', {
         hasData: Boolean(data),
         hasError: Boolean(error),
         errorType: data?.error_type ?? data?.reason_type ?? null,

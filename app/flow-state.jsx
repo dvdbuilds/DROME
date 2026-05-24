@@ -227,12 +227,12 @@ function transitionTimedFlow(flow, now) {
     }
 
     if (__DEV__) {
-      console.log('[flow-state-timer] phase changed', {
+      if (__DEV__) console.log('[flow-state-timer] phase changed', {
         from,
         to,
         round: next.current_round,
       });
-      if (to === 'complete') console.log('[flow-state-timer] completed');
+      if (to === 'complete' && __DEV__) console.log('[flow-state-timer] completed');
     }
     if (next.current_phase === 'complete') return next;
   }
@@ -404,7 +404,7 @@ export default function FlowStateScreen() {
   useEffect(() => {
     if (!isTimedFlow(activeFlow) || activeFlow?.ended_at || endedSummary) return;
     if (__DEV__) {
-      console.log('[flow-state-timer] tick recalculated', {
+      if (__DEV__) console.log('[flow-state-timer] tick recalculated', {
         phase: activeFlow.current_phase ?? 'flow',
         round: activeFlow.current_round ?? 1,
       });
@@ -519,7 +519,7 @@ export default function FlowStateScreen() {
       });
       setActiveFlow(record);
     } catch (error) {
-      if (__DEV__) console.warn('[flow-state] start failed', error?.message ?? error);
+      console.warn('[flow-state] start failed', error?.message ?? error);
       setMessage('Flow State could not start right now.');
     } finally {
       startInFlightRef.current = false;
@@ -528,8 +528,8 @@ export default function FlowStateScreen() {
   }
 
   async function endCurrentFlow(reason = 'manual') {
-    console.log('[flow-state] end pressed', { reason });
-    console.log('[flow-state] end button pressed id', activeFlow?.id ?? null);
+    if (__DEV__) console.log('[flow-state] end pressed', { reason });
+    if (__DEV__) console.log('[flow-state] end button pressed id', activeFlow?.id ?? null);
     if (!activeFlow?.id || isEnding) return;
     setIsEnding(true);
     try {
@@ -542,7 +542,7 @@ export default function FlowStateScreen() {
         setMessage('Flow State could not end right now.');
         return;
       }
-      console.log('[flow-state] end success');
+      if (__DEV__) console.log('[flow-state] end success');
       setActiveFlow(ended);
       setEndedSummary(ended);
       summaryViewedRef.current = false;
@@ -554,7 +554,7 @@ export default function FlowStateScreen() {
 
   function skipBreak() {
     if (!activeFlow || activeFlow.current_phase !== 'break') return;
-    console.log('[flow-state-timer] skip break');
+    if (__DEV__) console.log('[flow-state-timer] skip break');
     setPhaseMessage({ title: 'Next flow block.', copy: 'Come back to one thing.' });
     setActiveFlow({
       ...activeFlow,

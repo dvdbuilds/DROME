@@ -13,5 +13,8 @@
     ".expo/types/**/*.ts",
     "expo-env.d.ts",
     "types/**/*.ts"
+  ],
+  "exclude": [
+    "supabase/functions/**"
   ]
 }

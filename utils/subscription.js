@@ -195,7 +195,7 @@ async function getSupabaseAdminPremiumStatus(userId) {
 async function resolveSupabaseFallback(userId) {
   const fallback = await getSupabaseAdminPremiumStatus(userId);
   if (__DEV__) {
-    console.log('[premium] source:', fallback.premiumSource);
+    if (__DEV__) console.log('[premium] source:', fallback.premiumSource);
   }
   await writePremiumCache(fallback.isPremium, fallback.premiumSource, userId);
   return fallback;
@@ -269,7 +269,7 @@ export async function getPremiumStatus(userId = null) {
   const cached = await readPremiumCache(userId);
   if (cached !== null) {
     if (__DEV__) {
-      console.log('[premium] source:', cached.premiumSource);
+      if (__DEV__) console.log('[premium] source:', cached.premiumSource);
     }
     return cached;
   }
@@ -299,7 +299,7 @@ export async function getPremiumStatus(userId = null) {
         }
       });
       if (__DEV__) {
-        console.log('[premium] source:', PREMIUM_SOURCE.revenuecat);
+        if (__DEV__) console.log('[premium] source:', PREMIUM_SOURCE.revenuecat);
       }
       return { isPremium: true, premiumSource: PREMIUM_SOURCE.revenuecat, customerInfo };
     }
@@ -348,7 +348,7 @@ export async function refreshPremiumStatus(userId) {
         }
       });
       if (__DEV__) {
-        console.log('[premium] source:', PREMIUM_SOURCE.revenuecat);
+        if (__DEV__) console.log('[premium] source:', PREMIUM_SOURCE.revenuecat);
       }
       return {
         ok: true,
@@ -403,7 +403,7 @@ export async function getOfferings() {
     const packages = offerings.current?.availablePackages?.map(getPackageSnapshot).filter(Boolean) ?? [];
 
     if (__DEV__) {
-      console.log('[revenuecat] offerings/packages:', packages);
+      if (__DEV__) console.log('[revenuecat] offerings/packages:', packages);
     }
 
     return { ok: true, offerings, monthly, annual, packages };
@@ -557,12 +557,12 @@ export async function getRevenueCatDebugInfo(user = null) {
       : await getSupabaseAdminPremiumStatus(supabaseUserId);
     const isPremiumActive = revenueCatPremiumActive || fallback.isPremium;
 
-    console.log('[RevenueCat] appUserID:', appUserID ?? configuredUserId ?? null);
-    console.log('[RevenueCat] CustomerInfo entitlements:', customerInfo?.entitlements ?? null);
-    console.log('[RevenueCat] entitlement "premium" active:', revenueCatPremiumActive);
-    console.log('[premium] source:', fallback.premiumSource);
-    console.log('[RevenueCat] Supabase user id:', supabaseUserId);
-    console.log('[RevenueCat] Supabase email:', supabaseEmail);
+    if (__DEV__) console.log('[RevenueCat] appUserID:', appUserID ?? configuredUserId ?? null);
+    if (__DEV__) console.log('[RevenueCat] CustomerInfo entitlements:', customerInfo?.entitlements ?? null);
+    if (__DEV__) console.log('[RevenueCat] entitlement "premium" active:', revenueCatPremiumActive);
+    if (__DEV__) console.log('[premium] source:', fallback.premiumSource);
+    if (__DEV__) console.log('[RevenueCat] Supabase user id:', supabaseUserId);
+    if (__DEV__) console.log('[RevenueCat] Supabase email:', supabaseEmail);
 
     return {
       ok: true,
@@ -601,7 +601,7 @@ export async function logRevenueCatDebugStatus(user = null) {
   try {
     const Purchases = await getPurchases();
     if (!Purchases || !isConfigured) {
-      console.log('[revenuecat] not configured for this environment.');
+      if (__DEV__) console.log('[revenuecat] not configured for this environment.');
       return;
     }
 
@@ -611,15 +611,15 @@ export async function logRevenueCatDebugStatus(user = null) {
       Purchases.getOfferings().catch(() => null),
     ]);
 
-    console.log('[RevenueCat] appUserID:', appUserID ?? configuredUserId ?? null);
-    console.log('[RevenueCat] CustomerInfo entitlements:', customerInfo?.entitlements ?? null);
-    console.log(
+    if (__DEV__) console.log('[RevenueCat] appUserID:', appUserID ?? configuredUserId ?? null);
+    if (__DEV__) console.log('[RevenueCat] CustomerInfo entitlements:', customerInfo?.entitlements ?? null);
+    if (__DEV__) console.log(
       '[RevenueCat] entitlement "premium" active:',
       hasPremiumEntitlement(customerInfo),
     );
-    console.log('[RevenueCat] Supabase user id:', user?.id ?? configuredUserId ?? null);
-    console.log('[RevenueCat] Supabase email:', user?.email ?? null);
-    console.log(
+    if (__DEV__) console.log('[RevenueCat] Supabase user id:', user?.id ?? configuredUserId ?? null);
+    if (__DEV__) console.log('[RevenueCat] Supabase email:', user?.email ?? null);
+    if (__DEV__) console.log(
       '[revenuecat] available offerings/packages:',
       offerings?.current?.availablePackages?.map((pkg) => ({
         identifier: pkg.identifier,

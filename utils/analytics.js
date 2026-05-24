@@ -116,7 +116,7 @@ export function trackEvent(eventName, properties = {}) {
   });
 
   if (__DEV__) {
-    console.log('[analytics]', safeEventName, payload);
+    if (__DEV__) console.log('[analytics]', safeEventName, payload);
     if (!ANALYTICS_ENABLED_IN_DEV) {
       return;
     }
@@ -124,7 +124,7 @@ export function trackEvent(eventName, properties = {}) {
 
   try {
     if (__DEV__ && !posthogClient) {
-      console.log('[analytics] PostHog client unavailable for', safeEventName);
+      if (__DEV__) console.log('[analytics] PostHog client unavailable for', safeEventName);
     }
     posthogClient?.capture?.(safeEventName, payload);
   } catch {
@@ -171,7 +171,7 @@ export function identifyUser(user, profile = null) {
   });
 
   if (__DEV__) {
-    console.log('[analytics] identify', user.id, properties);
+    if (__DEV__) console.log('[analytics] identify', user.id, properties);
     if (!ANALYTICS_ENABLED_IN_DEV) {
       return;
     }
@@ -186,7 +186,7 @@ export function identifyUser(user, profile = null) {
 
 export function resetAnalytics() {
   if (__DEV__) {
-    console.log('[analytics] reset');
+    if (__DEV__) console.log('[analytics] reset');
     if (!ANALYTICS_ENABLED_IN_DEV) {
       return;
     }

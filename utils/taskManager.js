@@ -293,7 +293,7 @@ function logExecutionQueueDebug({
   const selectedTiming = selected?.type === 'rhythm_instance'
     ? selected.timing ?? getRhythmTimingState(selected)
     : null;
-  console.log('[home] execution queue:', {
+  if (__DEV__) console.log('[home] execution queue:', {
     localTaskCount,
     localRhythmCount,
     generatedRhythmInstanceCount: rhythmInstanceCount,
@@ -324,7 +324,7 @@ function scoreTask(task, userProfile, session) {
     }
 
     if (__DEV__) {
-      console.log('[queue] rhythm score:', {
+      if (__DEV__) console.log('[queue] rhythm score:', {
         title: task.title,
         frequency: task.frequency,
         fixed_days: task.fixed_days,
@@ -576,8 +576,8 @@ export async function createTask(userId, taskData) {
     ? taskData.id ?? taskData.remote_id
     : createUuid();
   if (__DEV__) {
-    console.log('[task-create] requested');
-    console.log('[task-create] generated id', taskId);
+    if (__DEV__) console.log('[task-create] requested');
+    if (__DEV__) console.log('[task-create] generated id', taskId);
   }
   const payload = {
     ...taskData,
@@ -593,7 +593,7 @@ export async function createTask(userId, taskData) {
     prefix: 'task',
   });
   if (__DEV__) {
-    console.log('[task-create] local save success id', taskId);
+    if (__DEV__) console.log('[task-create] local save success id', taskId);
   }
   await enqueueSyncOperation({
     type: 'create_task',

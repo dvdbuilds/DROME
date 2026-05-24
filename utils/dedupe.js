@@ -76,7 +76,7 @@ export function dedupeRhythmsById(rhythms = []) {
   }
 
   if (__DEV__) {
-    console.log('[dedupe] rhythms input/output/removed counts', {
+    if (__DEV__) console.log('[dedupe] rhythms input/output/removed counts', {
       input: rhythms.length,
       output: kept.length,
       removed,
@@ -111,7 +111,7 @@ export function dedupeByStableId(items = [], { entity = 'items' } = {}) {
   }
 
   if (__DEV__ && removed > 0) {
-    console.log(`[dedupe] removed duplicate ${entity} count`, removed);
+    if (__DEV__) console.log(`[dedupe] removed duplicate ${entity} count`, removed);
   }
 
   return kept;

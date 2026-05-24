@@ -59,7 +59,7 @@ export async function createTaskFromDraft(draft, options = {}) {
   if (__DEV__) console.log('[task-create] createTaskFromDraft called');
   const created = await createTask(userId, payload);
   if (__DEV__) {
-    console.log('[sync] task saved', {
+    if (__DEV__) console.log('[sync] task saved', {
       local: true,
       remoteQueuedOrSaved: true,
       source: payload.source,
@@ -73,7 +73,7 @@ export async function createTasksFromDrafts(drafts = [], options = {}) {
   const created = await createTasks(options.userId, payloads);
   if (__DEV__) {
     payloads.forEach((payload) => {
-      console.log('[sync] task saved', {
+      if (__DEV__) console.log('[sync] task saved', {
         local: true,
         remoteQueuedOrSaved: true,
         source: payload.source,

@@ -248,10 +248,10 @@ export default function HomeScreen() {
 
   useEffect(() => {
     if (__DEV__) {
-      console.log('[home] activeTasks:', activeTasks);
-      console.log('[home] currentTask:', currentTask);
-      console.log('[home] previewTasks:', previewTasks);
-      console.log('[home] remainingCount:', remainingCount);
+      if (__DEV__) console.log('[home] activeTasks:', activeTasks);
+      if (__DEV__) console.log('[home] currentTask:', currentTask);
+      if (__DEV__) console.log('[home] previewTasks:', previewTasks);
+      if (__DEV__) console.log('[home] remainingCount:', remainingCount);
     }
   }, [activeTasks, currentTask, previewTasks, remainingCount]);
 
@@ -296,8 +296,8 @@ export default function HomeScreen() {
       ]);
 
       if (__DEV__) {
-        console.log('[home] fetched task count:', tasks.length);
-        console.log('[home] selected item:', {
+        if (__DEV__) console.log('[home] fetched task count:', tasks.length);
+        if (__DEV__) console.log('[home] selected item:', {
           type: tasks[0]?.type ?? null,
           title: tasks[0]?.title ?? null,
         });
@@ -319,7 +319,7 @@ export default function HomeScreen() {
       return { tasks, session: nextSessionState };
     } catch (error) {
       if (__DEV__) {
-        console.log('[home] fetch error:', error?.message ?? error);
+        if (__DEV__) console.log('[home] fetch error:', error?.message ?? error);
         console.warn('[home] queue load failed:', error?.message ?? error);
       }
       setErrorMessage('Could not load your queue. Try again in a moment.');
@@ -351,7 +351,7 @@ export default function HomeScreen() {
   useFocusEffect(
     useCallback(() => {
       if (__DEV__) {
-        console.log('Home focused, refetching tasks');
+        if (__DEV__) console.log('Home focused, refetching tasks');
       }
       void loadQueue();
     }, [loadQueue]),
@@ -424,16 +424,16 @@ export default function HomeScreen() {
         : breakdownSteps.map((step) => step.text).filter(Boolean);
 
       if (__DEV__) {
-        console.log('[breakdown] user opened');
-        console.log('[breakdown] requested for task id', targetTask.id);
-        console.log('[breakdown] requested task updated_at', taskSignature.updatedAt);
-        console.log('[breakdown] requested normalized title hash', normalizedTitleHash);
-        console.log('[breakdown] cache key', {
+        if (__DEV__) console.log('[breakdown] user opened');
+        if (__DEV__) console.log('[breakdown] requested for task id', targetTask.id);
+        if (__DEV__) console.log('[breakdown] requested task updated_at', taskSignature.updatedAt);
+        if (__DEV__) console.log('[breakdown] requested normalized title hash', normalizedTitleHash);
+        if (__DEV__) console.log('[breakdown] cache key', {
           prompt_version: BREAKDOWN_PROMPT_VERSION,
           variant_type: options.variantType ?? BREAKDOWN_VARIANTS.default,
           title_hash: normalizedTitleHash,
         });
-        console.log('[task-edit] cleared stale breakdown true/false', staleBreakdown);
+        if (__DEV__) console.log('[task-edit] cleared stale breakdown true/false', staleBreakdown);
       }
 
       if (staleBreakdown) {
@@ -776,11 +776,11 @@ export default function HomeScreen() {
   async function onDevSignOut() {
     const result = await signOut();
     if (!result.ok) {
-      console.log('[auth] dev sign out error:', result.message);
+      if (__DEV__) console.log('[auth] dev sign out error:', result.message);
       return;
     }
 
-    console.log('[auth] dev sign out successful');
+    if (__DEV__) console.log('[auth] dev sign out successful');
     router.replace('/(onboarding)');
   }
 

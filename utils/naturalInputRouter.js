@@ -228,7 +228,7 @@ function mergeBrainDumpTaskFallback(text, result = {}) {
   }
 
   if (__DEV__ && tasks.length === 0) {
-    console.log('[brain-dump] fallback task created', { reason: 'simple_action_phrase' });
+    if (__DEV__) console.log('[brain-dump] fallback task created', { reason: 'simple_action_phrase' });
   }
 
   const rhythms = Array.isArray(result.rhythms) ? result.rhythms : [];
@@ -253,7 +253,7 @@ function mergeBrainDumpAiResult(text, aiResult = {}) {
   const hasRhythms = rhythms.length > 0;
 
   if (__DEV__) {
-    console.log('[brain-dump] ai result used', {
+    if (__DEV__) console.log('[brain-dump] ai result used', {
       taskCount: aiTasks.length,
       rhythmCount: aiRhythms.length,
       ruleRhythmCount: ruleRhythms.length,
@@ -309,7 +309,7 @@ export async function routeNaturalInput(text, source, options = {}) {
 
   const shouldTryAi = options.isPremium === true && options.isOnline !== false;
   if (__DEV__) {
-    console.log('[brain-dump] selected parser', {
+    if (__DEV__) console.log('[brain-dump] selected parser', {
       parserName: source === 'brain_dump' && shouldTryAi ? 'ai-brain-dump' : shouldTryAi ? 'parse-rhythm' : 'rules',
       useAI: shouldTryAi,
       premium: options.isPremium === true,
@@ -329,7 +329,7 @@ export async function routeNaturalInput(text, source, options = {}) {
     }
 
     if (__DEV__) {
-      console.log('[brain-dump] ai-brain-dump failed; skipping broad fallback', {
+      if (__DEV__) console.log('[brain-dump] ai-brain-dump failed; skipping broad fallback', {
         reasonType: ai.reasonType,
         textLength: trimmed.length,
       });
@@ -362,7 +362,7 @@ export async function routeNaturalInput(text, source, options = {}) {
     }
 
     if (__DEV__) {
-      console.log('[natural-input] Claude route failed; using rules', {
+      if (__DEV__) console.log('[natural-input] Claude route failed; using rules', {
         source,
         reasonType: ai.reasonType,
         textLength: trimmed.length,

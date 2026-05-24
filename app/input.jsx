@@ -213,9 +213,9 @@ export default function TaskInputScreen() {
       return;
     }
 
-    console.log('[task-input] enrichment start', { textLength: taskTitle.length });
+    if (__DEV__) console.log('[task-input] enrichment start', { textLength: taskTitle.length });
     const enriched = enrichManualTaskInput(taskTitle);
-    console.log('[task-input] enrichment result', {
+    if (__DEV__) console.log('[task-input] enrichment result', {
       hasData: Boolean(enriched),
       preferredTime: enriched?.preferred_time ?? null,
       category: enriched?.category ?? null,

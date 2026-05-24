@@ -15,7 +15,7 @@ const USER_MESSAGES = {
   emailInUse: 'An account with this email already exists.',
   weakPassword: 'Please choose a stronger password.',
   emailNotConfirmed: 'Please confirm your email before signing in.',
-  sessionExpired: 'Your session has expired. Please sign in again.',
+  sessionExpired: 'Your sign-in has expired. Please sign in again.',
   oauthCancelled: 'Sign in was cancelled.',
   oauthFailed: 'Sign in could not be completed. Please try again.',
   notAuthenticated: 'You are not signed in.',

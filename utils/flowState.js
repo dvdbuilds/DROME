@@ -299,7 +299,7 @@ export async function syncFlowStateStart(record) {
 
 export async function syncFlowStateEnd(record) {
   if (!record?.id || !record?.user_id || !(await isOnline())) return { ok: false, queued: true };
-  console.log('[flow-state] remote update start id', record.id);
+  if (__DEV__) console.log('[flow-state] remote update start id', record.id);
   const updatePayload = {
     ended_at: record.ended_at,
     duration_minutes: record.duration_minutes,
@@ -332,7 +332,7 @@ export async function syncFlowStateEnd(record) {
         .select('id, ended_at, duration_minutes')
         .single();
       if (!retry.error) {
-        console.log('[flow-state] remote update success id', retry.data?.id);
+        if (__DEV__) console.log('[flow-state] remote update success id', retry.data?.id);
         return { ok: true, data: retry.data };
       }
     }
@@ -340,7 +340,7 @@ export async function syncFlowStateEnd(record) {
     return { ok: false, error };
   }
 
-  console.log('[flow-state] remote update success id', data?.id);
+  if (__DEV__) console.log('[flow-state] remote update success id', data?.id);
   return { ok: true, data };
 }
 
@@ -388,7 +388,7 @@ export async function startFlowState({
     if (__DEV__) console.log('[flow-state] generated id', record.id);
     await writeJson(ACTIVE_FLOW_STATE_KEY, record);
     if (__DEV__) console.log('[flow-state] saved active id', record.id);
-    console.log('[flow-state] active started id', record.id);
+    if (__DEV__) console.log('[flow-state] active started id', record.id);
     await saveRecent(record);
     void syncFlowStateStart(record);
     void trackWorkActivity('flow_state_started', { userId });
@@ -411,7 +411,7 @@ export async function startFlowState({
 }
 
 export async function endFlowState(flowStateId, options = {}) {
-  console.log('[flow-state] endFlowState called id', flowStateId);
+  if (__DEV__) console.log('[flow-state] endFlowState called id', flowStateId);
   if (!flowStateId) {
     console.warn('[flow-state] end blocked missing id');
     return { success: false, error: 'missing_id' };

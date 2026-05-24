@@ -68,7 +68,7 @@ export default function OnboardingIndex() {
   });
 
   useEffect(() => {
-    console.log('[auth] current authenticated user:', user);
+    if (__DEV__) console.log('[auth] current authenticated user:', user);
   }, [user]);
 
   useEffect(() => {
@@ -278,12 +278,12 @@ export default function OnboardingIndex() {
     setBusy(false);
 
     if (!result.ok) {
-      console.log(`[auth] ${mode} error:`, result.message);
+      if (__DEV__) console.log(`[auth] ${mode} error:`, result.message);
       setMessage(result.message);
       return;
     }
 
-    console.log(`[auth] successful ${mode}:`, result.data);
+    if (__DEV__) console.log(`[auth] successful ${mode}:`, result.data);
 
     const data = result.data as { session?: unknown; user?: unknown } | null;
     if (mode === 'signup' && !data?.session && data?.user) {
@@ -303,12 +303,12 @@ export default function OnboardingIndex() {
     setSocialBusy(null);
 
     if (!result.ok) {
-      console.log(`[auth] ${provider} error:`, result.message);
+      if (__DEV__) console.log(`[auth] ${provider} error:`, result.message);
       setMessage(result.message || 'Social login coming soon.');
       return;
     }
 
-    console.log(`[auth] successful ${provider} login:`, result.data);
+    if (__DEV__) console.log(`[auth] successful ${provider} login:`, result.data);
     router.replace('/(app)' as never);
   }
 

@@ -213,20 +213,20 @@ function displayFallbackTitle(raw, normalized) {
 function logFallbackSmoke() {
   if (!__DEV__ || fallbackSmokeLogged) return;
   fallbackSmokeLogged = true;
-  console.log('[brain-dump-direct-fallback] smoke prepare dinner', Boolean(createSimpleActionFallbackTask('prepare dinner')));
-  console.log('[brain-dump-direct-fallback] smoke clean room', Boolean(createSimpleActionFallbackTask('clean room')));
-  console.log('[brain-dump-direct-fallback] smoke stuff', Boolean(createSimpleActionFallbackTask('stuff')));
+  if (__DEV__) console.log('[brain-dump-direct-fallback] smoke prepare dinner', Boolean(createSimpleActionFallbackTask('prepare dinner')));
+  if (__DEV__) console.log('[brain-dump-direct-fallback] smoke clean room', Boolean(createSimpleActionFallbackTask('clean room')));
+  if (__DEV__) console.log('[brain-dump-direct-fallback] smoke stuff', Boolean(createSimpleActionFallbackTask('stuff')));
 }
 
 function createSimpleActionFallbackTask(sourceText) {
   const { raw, normalized, words } = normalizeFallbackText(sourceText);
   if (__DEV__) {
-    console.log('[brain-dump-direct-fallback] actual fallback source', {
+    if (__DEV__) console.log('[brain-dump-direct-fallback] actual fallback source', {
       inputType: typeof sourceText,
       extractedTextLength: raw.length,
       firstWordAfterNormalize: words[0] || null,
     });
-    console.log('[brain-dump-direct-fallback] normalized', {
+    if (__DEV__) console.log('[brain-dump-direct-fallback] normalized', {
       rawType: typeof sourceText,
       rawLength: raw.length,
       normalizedLength: normalized.length,
@@ -310,42 +310,42 @@ function normalizeBrainDumpRouteResult(routeResult = {}, sourceText = '') {
   let usedFallback = false;
 
   if (tasks.length === 0 && rhythms.length === 0) {
-    console.log('[brain-dump] ai returned empty', {
+    if (__DEV__) console.log('[brain-dump] ai returned empty', {
       inputType,
       taskCount: 0,
       rhythmCount: 0,
     });
-    console.log('[brain-dump] fallback input shape', {
+    if (__DEV__) console.log('[brain-dump] fallback input shape', {
       type: typeof sourceText,
       hasText: Boolean(String(sourceText ?? '').trim()),
       textLength: String(sourceText ?? '').trim().length,
     });
-    console.log('[brain-dump] local fallback attempted', { attempted: true });
+    if (__DEV__) console.log('[brain-dump] local fallback attempted', { attempted: true });
     logFallbackSmoke();
     const fallbackTask = createSimpleActionFallbackTask(sourceText);
-    console.log('[brain-dump-direct-fallback] checked', {
+    if (__DEV__) console.log('[brain-dump-direct-fallback] checked', {
       matched: Boolean(fallbackTask),
       reason: fallbackTask ? 'simple_action_phrase' : 'no_match',
     });
     const fallbackTasks = fallbackTask ? [fallbackTask] : [];
     tasks = fallbackTasks;
     usedFallback = fallbackTasks.length > 0;
-    console.log('[brain-dump] local fallback result', {
+    if (__DEV__) console.log('[brain-dump] local fallback result', {
       taskCount: fallbackTasks.length,
       rhythmCount: 0,
     });
-    console.log('[brain-dump-direct-fallback] applied', {
+    if (__DEV__) console.log('[brain-dump-direct-fallback] applied', {
       taskCount: tasks.length,
       usedFallback,
     });
     if (fallbackTasks.length > 0) {
-      console.log('[brain-dump] fallback task created', { reason: 'simple_action_phrase' });
-      console.log('[brain-dump] fallback used simple phrase only', {
+      if (__DEV__) console.log('[brain-dump] fallback task created', { reason: 'simple_action_phrase' });
+      if (__DEV__) console.log('[brain-dump] fallback used simple phrase only', {
         taskCount: fallbackTasks.length,
       });
     } else {
       const skipMeta = fallbackSkipMeta(sourceText);
-      console.log('[brain-dump] fallback skipped long input', {
+      if (__DEV__) console.log('[brain-dump] fallback skipped long input', {
         reason: skipMeta.reason,
         wordCount: skipMeta.wordCount,
       });
@@ -371,7 +371,7 @@ function normalizeBrainDumpRouteResult(routeResult = {}, sourceText = '') {
     usedFallback,
   };
 
-  console.log('[brain-dump] normalized result', {
+  if (__DEV__) console.log('[brain-dump] normalized result', {
     taskCount: tasks.length,
     rhythmCount: rhythms.length,
     inputType: normalizedInputType,
@@ -1276,18 +1276,18 @@ export default function BrainDumpScreen() {
 
   async function processDump(inputOverride = null, options = {}) {
     const sourceText = extractBrainDumpInputText(inputOverride, dumpText);
-    console.log('[brain-dump-input] process read', {
+    if (__DEV__) console.log('[brain-dump-input] process read', {
       stateTextLength: dumpText?.length || 0,
       trimmedLength: sourceText?.length || 0,
       hasText: sourceText.length > 0,
     });
-    console.log('[brain-dump] process tapped', { textLength: sourceText.length, hasText: Boolean(sourceText) });
+    if (__DEV__) console.log('[brain-dump] process tapped', { textLength: sourceText.length, hasText: Boolean(sourceText) });
     if (!sourceText) {
       setMessage('Add a little text first.');
       return;
     }
     if (isProcessing) {
-      console.log('[brain-dump] process blocked', { reason: 'already_processing' });
+      if (__DEV__) console.log('[brain-dump] process blocked', { reason: 'already_processing' });
       return;
     }
 
@@ -1298,8 +1298,8 @@ export default function BrainDumpScreen() {
       const premium = await isPremium(user?.id);
       const network = await NetInfo.fetch().catch(() => ({ isConnected: false }));
       const useAI = Boolean(premium && network.isConnected);
-      console.log('[brain-dump] starting route');
-      console.log('[brain-dump] selected parser', {
+      if (__DEV__) console.log('[brain-dump] starting route');
+      if (__DEV__) console.log('[brain-dump] selected parser', {
         parserName: useAI ? 'ai-brain-dump' : 'rules',
         useAI,
         premium,
@@ -1307,7 +1307,7 @@ export default function BrainDumpScreen() {
 
       if (premium && network.isConnected) {
         if (__DEV__) {
-          console.log('[brain-dump] AI route attempted', {
+          if (__DEV__) console.log('[brain-dump] AI route attempted', {
             premium,
             online: network.isConnected,
             textLength: sourceText.length,
@@ -1323,7 +1323,7 @@ export default function BrainDumpScreen() {
       const routed = normalizeBrainDumpRouteResult(routeResult, sourceText);
       const tasks = Array.isArray(routed.tasks) ? routed.tasks : [];
       const rhythms = Array.isArray(routed.rhythms) ? routed.rhythms : [];
-      console.log('[brain-dump] parser returned', {
+      if (__DEV__) console.log('[brain-dump] parser returned', {
         hasData: Boolean(routed),
         hasError: false,
         taskCount: tasks.length,
@@ -1332,14 +1332,14 @@ export default function BrainDumpScreen() {
       });
 
       if (__DEV__) {
-        console.log('[brain-dump] route result', {
+        if (__DEV__) console.log('[brain-dump] route result', {
           inputType: routed.input_type,
           usedAi: routed.used_ai,
           taskCount: tasks.length,
           rhythmCount: rhythms.length,
         });
       }
-      console.log('[brain-dump-debug] FINAL before review', {
+      if (__DEV__) console.log('[brain-dump-debug] FINAL before review', {
         taskCount: tasks.length,
         rhythmCount: rhythms.length,
         usedFallback: routed.usedFallback === true,
@@ -1355,7 +1355,7 @@ export default function BrainDumpScreen() {
       }
 
       const reviewed = await annotateExistingDrafts(tasks, rhythms);
-      console.log('[brain-dump] mapped drafts', {
+      if (__DEV__) console.log('[brain-dump] mapped drafts', {
         taskDraftCount: reviewed.tasks.length,
         rhythmDraftCount: reviewed.rhythms.length,
       });
@@ -1460,7 +1460,7 @@ export default function BrainDumpScreen() {
 
   async function openCameraDump() {
     if (__DEV__) {
-      console.log('[attachment] camera tapped');
+      if (__DEV__) console.log('[attachment] camera tapped');
     }
     if (!(await ensureAttachmentPremium())) {
       return;
@@ -1471,7 +1471,7 @@ export default function BrainDumpScreen() {
   async function openAttachmentOptions() {
     if (pickerInProgressRef.current) {
       if (__DEV__) {
-        console.log('[attachment] picker already active, ignoring tap');
+        if (__DEV__) console.log('[attachment] picker already active, ignoring tap');
       }
       return;
     }
@@ -1479,7 +1479,7 @@ export default function BrainDumpScreen() {
     setMessage(null);
     if (await ensureAttachmentPremium()) {
       if (__DEV__) {
-        console.log('[attachment] menu opened');
+        if (__DEV__) console.log('[attachment] menu opened');
       }
       setShowAttachmentSheet(true);
     }
@@ -1487,14 +1487,14 @@ export default function BrainDumpScreen() {
 
   async function openAttachmentPicker(kind) {
     if (__DEV__) {
-      console.log('[attachment] option pressed', kind);
-      if (kind === 'photo') console.log('[attachment] gallery tapped');
-      if (kind === 'file') console.log('[attachment] file tapped');
+      if (__DEV__) console.log('[attachment] option pressed', kind);
+      if (kind === 'photo' && __DEV__) console.log('[attachment] gallery tapped');
+      if (kind === 'file' && __DEV__) console.log('[attachment] file tapped');
     }
 
     if (pickerInProgressRef.current) {
       if (__DEV__) {
-        console.log('[attachment] picker already active, ignoring tap');
+        if (__DEV__) console.log('[attachment] picker already active, ignoring tap');
       }
       return;
     }
@@ -1502,8 +1502,8 @@ export default function BrainDumpScreen() {
     pickerInProgressRef.current = true;
     setIsPickerActive(true);
     if (__DEV__) {
-      console.log('[attachment] picker lock true');
-      console.log('[attachment] closing menu before picker');
+      if (__DEV__) console.log('[attachment] picker lock true');
+      if (__DEV__) console.log('[attachment] closing menu before picker');
     }
 
     try {
@@ -1562,8 +1562,8 @@ export default function BrainDumpScreen() {
       }
     } catch (error) {
       if (__DEV__) {
-        console.log('[attachment] picker error message', error?.message ?? String(error));
-        console.log('[attachment] picker error', { message: error?.message ?? String(error) });
+        if (__DEV__) console.log('[attachment] picker error message', error?.message ?? String(error));
+        if (__DEV__) console.log('[attachment] picker error', { message: error?.message ?? String(error) });
       }
       setMessage(pickerKindErrorMessage(kind, error));
       trackEvent('attachment_dump_failed', {
@@ -1574,7 +1574,7 @@ export default function BrainDumpScreen() {
       pickerInProgressRef.current = false;
       setIsPickerActive(false);
       if (__DEV__) {
-        console.log('[attachment] picker lock false');
+        if (__DEV__) console.log('[attachment] picker lock false');
       }
     }
   }
@@ -1600,9 +1600,9 @@ export default function BrainDumpScreen() {
 
   async function analyzeSelectedAttachment() {
     if (__DEV__) {
-      console.log('[attachment] analyze tapped');
-      console.log('[attachment] selected source', selectedAttachment?.source ?? null);
-      console.log('[attachment] has file', Boolean(selectedAttachment));
+      if (__DEV__) console.log('[attachment] analyze tapped');
+      if (__DEV__) console.log('[attachment] selected source', selectedAttachment?.source ?? null);
+      if (__DEV__) console.log('[attachment] has file', Boolean(selectedAttachment));
     }
 
     if (!selectedAttachment || isAnalyzingAttachment || analyzingAttachmentRef.current) {
@@ -1620,7 +1620,7 @@ export default function BrainDumpScreen() {
     try {
       const premium = await isPremium(user?.id);
       if (__DEV__) {
-        console.log('[attachment] invoke analyze-attachment-dump');
+        if (__DEV__) console.log('[attachment] invoke analyze-attachment-dump');
       }
       const result = await analyzeAttachmentForTasks(selectedAttachment, user?.id, premium);
       if (!result.ok) {
@@ -1659,7 +1659,7 @@ export default function BrainDumpScreen() {
       setMessage(reviewed.hadDuplicates ? 'Some items may already exist in DROME.' : null);
     } catch (error) {
       if (__DEV__) {
-        console.log('[attachment] analyze error', { message: error?.message ?? String(error) });
+        if (__DEV__) console.log('[attachment] analyze error', { message: error?.message ?? String(error) });
       }
       setMessage("Attachment analysis isn't available right now.");
       trackEvent('attachment_dump_failed', {
@@ -1747,8 +1747,8 @@ export default function BrainDumpScreen() {
 
     try {
       if (__DEV__) {
-        console.log('[review-save] selected task count', acceptedTasks.length);
-        console.log('[review-save] selected rhythm count', acceptedRhythms.length);
+        if (__DEV__) console.log('[review-save] selected task count', acceptedTasks.length);
+        if (__DEV__) console.log('[review-save] selected rhythm count', acceptedRhythms.length);
       }
       if (acceptedTasks.length > 0) {
         await createTasksFromDrafts(acceptedTasks, { userId: user.id, source: draftSource });
@@ -1757,7 +1757,7 @@ export default function BrainDumpScreen() {
         const rhythmResults = [];
         for (let index = 0; index < acceptedRhythms.length; index += 1) {
           if (__DEV__) {
-            console.log('[review-save] saving rhythm index/count', {
+            if (__DEV__) console.log('[review-save] saving rhythm index/count', {
               index: index + 1,
               count: acceptedRhythms.length,
             });
@@ -1769,7 +1769,7 @@ export default function BrainDumpScreen() {
             });
             rhythmResults.push({ status: 'fulfilled', value: saved });
             if (__DEV__) {
-              console.log('[review-save] rhythm saved local true/false remoteQueuedOrSaved true/false', {
+              if (__DEV__) console.log('[review-save] rhythm saved local true/false remoteQueuedOrSaved true/false', {
                 local: Boolean(saved),
                 remoteQueuedOrSaved: true,
               });
@@ -1786,7 +1786,7 @@ export default function BrainDumpScreen() {
         }
         const failures = rhythmResults.filter((result) => result.status === 'rejected');
         if (__DEV__) {
-          console.log('[review-save] rhythm save failures count', failures.length);
+          if (__DEV__) console.log('[review-save] rhythm save failures count', failures.length);
         }
         if (failures.length > 0) {
           throw new Error(`${failures.length} rhythm${failures.length === 1 ? '' : 's'} could not be saved.`);
@@ -1861,7 +1861,7 @@ export default function BrainDumpScreen() {
             ref={inputRef}
             value={dumpText}
             onChangeText={(value) => {
-              console.log('[brain-dump-input] changed', { textLength: value?.length || 0 });
+              if (__DEV__) console.log('[brain-dump-input] changed', { textLength: value?.length || 0 });
               setDumpText(value.slice(0, MAX_DUMP_LENGTH));
             }}
             placeholder="Type tasks, reminders, worries, ideas - no need to organize it."

@@ -215,7 +215,7 @@ export async function syncWorkPeriodToSupabase(workPeriod) {
       .upsert(remotePayload(workPeriod), { onConflict: 'id' });
     if (error) throw error;
     if (__DEV__) {
-      console.log('[work-period] sync success');
+      if (__DEV__) console.log('[work-period] sync success');
     }
     return { ok: true };
   } catch (error) {
@@ -290,7 +290,7 @@ export async function startNewWorkPeriod(activityTime = new Date().toISOString()
     source: 'auto',
   });
   if (__DEV__) {
-    console.log('[work-period] started new period');
+    if (__DEV__) console.log('[work-period] started new period');
   }
   return period;
 }
@@ -319,7 +319,7 @@ export async function closeStaleWorkPeriodIfNeeded(now = new Date()) {
   });
   void updateGlobalProgressAfterActivity('work_period_closed', { userId });
   if (__DEV__) {
-    console.log('[work-period] closed stale period');
+    if (__DEV__) console.log('[work-period] closed stale period');
   }
   return closed;
 }
@@ -376,11 +376,11 @@ export async function trackWorkActivity(eventType, metadata = {}) {
     });
     void updateGlobalProgressAfterActivity('work_period_closed', { userId });
     if (__DEV__) {
-      console.log('[work-period] closed stale period');
+      if (__DEV__) console.log('[work-period] closed stale period');
     }
     current = await startNewWorkPeriod(nowIso, { ...metadata, userId });
   } else if (__DEV__) {
-    console.log('[work-period] continuing current period');
+    if (__DEV__) console.log('[work-period] continuing current period');
   }
 
   const updated = await updateCurrentWorkPeriod(eventType, { ...metadata, userId, activityTime: nowIso });
@@ -389,7 +389,7 @@ export async function trackWorkActivity(eventType, metadata = {}) {
   }
   void syncQueuedWorkPeriods(userId);
   if (__DEV__) {
-    console.log('[work-period] activity tracked', { eventType });
+    if (__DEV__) console.log('[work-period] activity tracked', { eventType });
   }
   return updated;
 }

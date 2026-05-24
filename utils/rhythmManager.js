@@ -625,7 +625,7 @@ export async function createRhythm(userId, rhythmData) {
 
   const local = await saveLocalItem(LOCAL_COLLECTIONS.rhythms, userId, payload, { prefix: 'rhythm' });
   if (__DEV__) {
-    console.log('[sync] rhythm local save success', {
+    if (__DEV__) console.log('[sync] rhythm local save success', {
       hasUserId: Boolean(userId),
       source: payload.source ?? null,
       localId: Boolean(local.local_id),
@@ -639,7 +639,7 @@ export async function createRhythm(userId, rhythmData) {
     payload,
   });
   if (__DEV__) {
-    console.log('[sync] rhythm create queued', {
+    if (__DEV__) console.log('[sync] rhythm create queued', {
       source: payload.source ?? null,
       localId: Boolean(local.local_id),
     });
@@ -772,7 +772,7 @@ export async function completeRhythm(rhythmId, userId, dueKey = null) {
     const previousDueKey = rhythm.last_completed_due_key ?? null;
     if (previousDueKey === nextDueKey) {
       if (__DEV__) {
-        console.log('[rhythms] complete idempotent:', {
+        if (__DEV__) console.log('[rhythms] complete idempotent:', {
           rhythm_id: rhythmId,
           dueKey: nextDueKey,
           previous_last_completed_due_key: previousDueKey,
@@ -812,7 +812,7 @@ export async function completeRhythm(rhythmId, userId, dueKey = null) {
     });
 
     if (__DEV__) {
-      console.log('[rhythms] completed:', {
+      if (__DEV__) console.log('[rhythms] completed:', {
         rhythm_id: rhythmId,
         dueKey: nextDueKey,
         previous_last_completed_due_key: previousDueKey,

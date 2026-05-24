@@ -428,7 +428,7 @@ export default function PaywallScreen() {
         {!hasRealOfferings && !loadingOfferings && (
           <View style={stylesThemed.info}>
             <Text style={stylesThemed.infoText}>
-              RevenueCat offerings are not available in this build yet, so placeholder pricing is shown for testing.
+              Pricing is unavailable right now, so plan details may be limited.
             </Text>
           </View>
         )}

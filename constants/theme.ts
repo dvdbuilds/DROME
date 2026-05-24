@@ -22,6 +22,8 @@ export const palette = {
   },
 } as const;
 
+export const Colors = palette;
+
 export const fonts = {
   display: 'Syne_700Bold',
   displayExtra: 'Syne_800ExtraBold',

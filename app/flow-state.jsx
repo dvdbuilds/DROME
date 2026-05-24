@@ -6,6 +6,13 @@ import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/utils/AuthContext';
+import {
+  FOCUS_SOUND_OPTIONS,
+  getFocusSoundLabel,
+  getFocusSoundSubtext,
+  stopFocusSound,
+  switchFocusSound,
+} from '@/utils/focusSounds';
 import { LOCAL_COLLECTIONS, getLocalItems, materializeLocalItem } from '@/utils/localStore';
 import { trackEvent } from '@/utils/analytics';
 import { endFlowState, formatDuration, formatTimerMode, getActiveFlowState, startFlowState } from '@/utils/flowState';
@@ -309,9 +316,13 @@ export default function FlowStateScreen() {
   const [customFlowBlockMinutes, setCustomFlowBlockMinutes] = useState(45);
   const [customBreakMinutes, setCustomBreakMinutes] = useState(10);
   const [customRounds, setCustomRounds] = useState(2);
+  const [soundChoice, setSoundChoice] = useState('none');
   const [now, setNow] = useState(Date.now());
 
   const isActive = Boolean(activeFlow && !activeFlow.ended_at && !endedSummary);
+  const activeFlowId = activeFlow?.id ?? null;
+  const activeFlowSoundChoice = activeFlow?.sound_choice ?? 'none';
+  const activeFlowEndedAt = activeFlow?.ended_at ?? null;
   usePreventRemove(isActive, () => setConfirmExitOpen(true));
 
   useFocusEffect(
@@ -344,6 +355,28 @@ export default function FlowStateScreen() {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!activeFlowId || activeFlowEndedAt || endedSummary) {
+      void stopFocusSound();
+      return undefined;
+    }
+
+    let mounted = true;
+    async function startSound() {
+      const result = await switchFocusSound(activeFlowSoundChoice);
+      if (!mounted) return;
+      if (!result?.ok && result?.cancelled !== true) {
+        setMessage('Sound could not start, so Flow State will stay silent.');
+      }
+    }
+
+    void startSound();
+    return () => {
+      mounted = false;
+      void stopFocusSound();
+    };
+  }, [activeFlowEndedAt, activeFlowId, activeFlowSoundChoice, endedSummary]);
 
   useEffect(() => {
     if (!endedSummary || summaryViewedRef.current) return;
@@ -415,6 +448,15 @@ export default function FlowStateScreen() {
     };
   }, [customBreakMinutes, customFlowBlockMinutes, customRounds, timerMode]);
 
+  function selectSoundChoice(nextSoundChoice) {
+    setSoundChoice(nextSoundChoice);
+    setMessage(null);
+    trackEvent('flow_state_sound_selected', {
+      sound_choice: nextSoundChoice,
+      source: 'flow_state_setup',
+    });
+  }
+
   async function beginFlowState() {
     if (__DEV__) console.log('[flow-state] start button pressed');
     if (startInFlightRef.current || isStarting) {
@@ -440,7 +482,7 @@ export default function FlowStateScreen() {
         taskId: entryMode === 'task' ? getTaskId(selectedTask) : null,
         focusLabel: entryMode === 'label' ? label : null,
         displayLabel: entryMode === 'task' ? selectedTask?.title : label,
-        soundChoice: 'none',
+        soundChoice,
         ...selectedTimerConfig,
       });
       setActiveFlow(record);
@@ -518,6 +560,10 @@ export default function FlowStateScreen() {
             <Text style={styles.panelLabel}>Timer</Text>
             <Text style={styles.summaryValue}>{formatTimerMode(endedSummary.timer_mode)}</Text>
           </View>
+          <View style={styles.summaryCard}>
+            <Text style={styles.panelLabel}>Sound</Text>
+            <Text style={styles.summaryValue}>{getFocusSoundLabel(endedSummary.sound_choice)}</Text>
+          </View>
           {timed ? (
             <View style={styles.summaryCard}>
               <Text style={styles.panelLabel}>Flow blocks</Text>
@@ -591,9 +637,11 @@ export default function FlowStateScreen() {
 
         <View style={styles.soundPanel}>
           <Text style={styles.panelLabel}>Sound</Text>
-          <Text style={styles.panelValue}>None</Text>
-          <Text style={styles.panelHint}>Brown noise, rain, coffee shop, library, and lo-fi room can come later.</Text>
+          <Text style={styles.panelValue}>{getFocusSoundLabel(activeFlow.sound_choice)}</Text>
+          <Text style={styles.panelHint}>{getFocusSoundSubtext(activeFlow.sound_choice)}</Text>
         </View>
+
+        {message ? <Text style={styles.message}>{message}</Text> : null}
 
         {/* TODO: Add task completion here after Flow State can call the existing task completion path without widening sync risk. */}
         <View style={styles.bottomActions}>
@@ -764,6 +812,30 @@ export default function FlowStateScreen() {
                 rounds: selectedTimerConfig.rounds,
               })}
         </Text>
+      </View>
+
+      <View style={styles.soundSection}>
+        <Text style={styles.sectionTitle}>Sound</Text>
+        <View style={styles.soundGrid}>
+          {FOCUS_SOUND_OPTIONS.map((option) => {
+            const active = soundChoice === option.value;
+            return (
+              <Pressable
+                key={option.value}
+                style={[styles.soundCard, active && styles.soundCardActive]}
+                onPress={() => selectSoundChoice(option.value)}>
+                <View style={styles.timerCardHeader}>
+                  <Text style={[styles.timerCardTitle, active && styles.timerCardTitleActive]}>{option.label}</Text>
+                  {active ? <Feather name="check" size={14} color={UI.blue} /> : null}
+                </View>
+                <Text style={styles.timerCardSubtext}>{option.subtext}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        {soundChoice === 'own_music' ? (
+          <Text style={styles.timerSummaryText}>Open your usual music app, start your playlist, then return to DROME.</Text>
+        ) : null}
       </View>
 
       {message ? <Text style={styles.message}>{message}</Text> : null}
@@ -1019,6 +1091,27 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 18,
     marginTop: 12,
+  },
+  soundSection: {
+    marginTop: 22,
+    paddingTop: 18,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(255, 255, 255, 0.08)',
+  },
+  soundGrid: {
+    gap: 9,
+  },
+  soundCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: UI.border,
+    backgroundColor: UI.panelSoft,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+  },
+  soundCardActive: {
+    borderColor: 'rgba(134, 183, 255, 0.48)',
+    backgroundColor: 'rgba(134, 183, 255, 0.11)',
   },
   message: {
     color: UI.blue,

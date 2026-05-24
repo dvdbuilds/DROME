@@ -9,7 +9,9 @@ import { useAuth } from '@/utils/AuthContext';
 import {
   FOCUS_SOUND_OPTIONS,
   getFocusSoundLabel,
-  getFocusSoundSubtext,
+  isLocalFocusSound,
+  pauseFocusSound,
+  resumeFocusSound,
   stopFocusSound,
   switchFocusSound,
 } from '@/utils/focusSounds';
@@ -317,6 +319,7 @@ export default function FlowStateScreen() {
   const [customBreakMinutes, setCustomBreakMinutes] = useState(10);
   const [customRounds, setCustomRounds] = useState(2);
   const [soundChoice, setSoundChoice] = useState('none');
+  const [soundPlaybackState, setSoundPlaybackState] = useState('stopped');
   const [now, setNow] = useState(Date.now());
 
   const isActive = Boolean(activeFlow && !activeFlow.ended_at && !endedSummary);
@@ -359,6 +362,7 @@ export default function FlowStateScreen() {
   useEffect(() => {
     if (!activeFlowId || activeFlowEndedAt || endedSummary) {
       void stopFocusSound();
+      setSoundPlaybackState('stopped');
       return undefined;
     }
 
@@ -366,7 +370,9 @@ export default function FlowStateScreen() {
     async function startSound() {
       const result = await switchFocusSound(activeFlowSoundChoice);
       if (!mounted) return;
+      setSoundPlaybackState(result?.playbackState ?? (isLocalFocusSound(activeFlowSoundChoice) ? 'playing' : 'stopped'));
       if (!result?.ok && result?.cancelled !== true) {
+        setSoundPlaybackState('unavailable');
         setMessage('Sound could not start, so Flow State will stay silent.');
       }
     }
@@ -454,6 +460,32 @@ export default function FlowStateScreen() {
     trackEvent('flow_state_sound_selected', {
       sound_choice: nextSoundChoice,
       source: 'flow_state_setup',
+    });
+  }
+
+  async function pauseActiveSound() {
+    const result = await pauseFocusSound();
+    setSoundPlaybackState(result?.playbackState ?? 'paused');
+    if (!result?.ok) {
+      setMessage('Sound is unavailable right now.');
+      return;
+    }
+    setMessage(null);
+    trackEvent('flow_state_sound_paused', {
+      sound_choice: activeFlowSoundChoice,
+    });
+  }
+
+  async function resumeActiveSound() {
+    const result = await resumeFocusSound();
+    setSoundPlaybackState(result?.playbackState ?? 'playing');
+    if (!result?.ok) {
+      setMessage('Sound could not restart, so Flow State will stay silent.');
+      return;
+    }
+    setMessage(null);
+    trackEvent('flow_state_sound_resumed', {
+      sound_choice: activeFlowSoundChoice,
     });
   }
 
@@ -598,6 +630,14 @@ export default function FlowStateScreen() {
 
   if (activeFlow) {
     const label = activeFlow.display_label ?? activeFlow.focus_label ?? 'Flow State';
+    const activeSoundLabel = getFocusSoundLabel(activeFlow.sound_choice);
+    const activeLocalSound = isLocalFocusSound(activeFlow.sound_choice);
+    const ownMusic = activeFlow.sound_choice === 'own_music';
+    const soundStatus = soundPlaybackState === 'paused'
+      ? 'Paused'
+      : soundPlaybackState === 'unavailable'
+        ? 'Sound unavailable'
+        : 'Playing';
     const activeTimerSummary = timerSummary({
       flowBlockMinutes: activeFlow.flow_block_minutes,
       breakMinutes: activeFlow.break_minutes,
@@ -635,11 +675,32 @@ export default function FlowStateScreen() {
           <Text style={styles.panelHint}>{activeTimerSummary ?? 'No timer. Just lock in.'}</Text>
         </View>
 
-        <View style={styles.soundPanel}>
-          <Text style={styles.panelLabel}>Sound</Text>
-          <Text style={styles.panelValue}>{getFocusSoundLabel(activeFlow.sound_choice)}</Text>
-          <Text style={styles.panelHint}>{getFocusSoundSubtext(activeFlow.sound_choice)}</Text>
-        </View>
+        {activeLocalSound ? (
+          <View style={styles.soundControlPanel}>
+            <View style={styles.soundControlText}>
+              <Text style={styles.panelLabel}>Sound</Text>
+              <Text style={styles.panelValue}>{activeSoundLabel}</Text>
+              <Text style={styles.panelHint}>{soundStatus}</Text>
+            </View>
+            <Pressable
+              style={styles.soundControlButton}
+              onPress={soundPlaybackState === 'paused' || soundPlaybackState === 'unavailable' ? resumeActiveSound : pauseActiveSound}>
+              <Text style={styles.soundControlButtonText}>
+                {soundPlaybackState === 'paused' || soundPlaybackState === 'unavailable' ? 'Play sound' : 'Pause sound'}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        {ownMusic ? (
+          <View style={styles.soundControlPanel}>
+            <View style={styles.soundControlText}>
+              <Text style={styles.panelLabel}>Sound</Text>
+              <Text style={styles.panelValue}>Use your own music</Text>
+              <Text style={styles.panelHint}>Keep your music playing outside DROME.</Text>
+            </View>
+          </View>
+        ) : null}
 
         {message ? <Text style={styles.message}>{message}</Text> : null}
 
@@ -1166,6 +1227,39 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: UI.border,
     marginBottom: 24,
+  },
+  soundControlPanel: {
+    minHeight: 72,
+    borderRadius: 18,
+    backgroundColor: UI.panel,
+    borderWidth: 1,
+    borderColor: UI.border,
+    marginBottom: 18,
+    paddingHorizontal: 15,
+    paddingVertical: 13,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  soundControlText: {
+    flex: 1,
+  },
+  soundControlButton: {
+    minWidth: 108,
+    height: 38,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: 'rgba(134, 183, 255, 0.36)',
+    backgroundColor: 'rgba(134, 183, 255, 0.1)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  soundControlButtonText: {
+    color: UI.blue,
+    fontSize: 12,
+    fontWeight: '700',
   },
   panelLabel: {
     color: UI.faint,

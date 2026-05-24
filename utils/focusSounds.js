@@ -42,10 +42,15 @@ const SOUND_SOURCES = {
 
 let currentPlayer = null;
 let currentSoundChoice = 'none';
+let playbackState = 'stopped';
 let switchToken = 0;
 
 function normalizeSoundChoice(soundChoice) {
   return FOCUS_SOUND_OPTIONS.some((option) => option.value === soundChoice) ? soundChoice : 'none';
+}
+
+export function isLocalFocusSound(soundChoice) {
+  return Boolean(SOUND_SOURCES[normalizeSoundChoice(soundChoice)]);
 }
 
 export function getFocusSoundLabel(soundChoice) {
@@ -62,14 +67,16 @@ export async function stopFocusSound() {
   const player = currentPlayer;
   currentPlayer = null;
   currentSoundChoice = 'none';
-  if (!player) return { ok: true };
+  playbackState = 'stopped';
+  if (!player) return { ok: true, playbackState };
   try {
     player.pause();
     player.remove();
-    return { ok: true };
+    return { ok: true, playbackState };
   } catch (error) {
     if (__DEV__) console.warn('[focus-sounds] stop failed', error?.message ?? error);
-    return { ok: false, error };
+    playbackState = 'unavailable';
+    return { ok: false, playbackState, error };
   }
 }
 
@@ -78,13 +85,15 @@ export async function playFocusSound(soundChoice) {
   if (choice === 'none' || choice === 'own_music') {
     await stopFocusSound();
     currentSoundChoice = choice;
-    return { ok: true, soundChoice: choice };
+    playbackState = 'stopped';
+    return { ok: true, soundChoice: choice, playbackState };
   }
 
   const source = SOUND_SOURCES[choice];
   if (!source) {
     await stopFocusSound();
-    return { ok: false, soundChoice: choice, error: new Error('Missing focus sound asset.') };
+    playbackState = 'unavailable';
+    return { ok: false, soundChoice: choice, playbackState, error: new Error('Missing focus sound asset.') };
   }
 
   await stopFocusSound();
@@ -103,21 +112,67 @@ export async function playFocusSound(soundChoice) {
     player.volume = 0.72;
     if (token !== switchToken) {
       player.remove();
-      return { ok: false, soundChoice: choice, cancelled: true };
+      playbackState = 'stopped';
+      return { ok: false, soundChoice: choice, playbackState, cancelled: true };
     }
     currentPlayer = player;
     currentSoundChoice = choice;
     player.play();
-    return { ok: true, soundChoice: choice };
+    playbackState = 'playing';
+    return { ok: true, soundChoice: choice, playbackState };
   } catch (error) {
     if (__DEV__) console.warn('[focus-sounds] play failed', { soundChoice: choice, message: error?.message });
     await stopFocusSound();
-    return { ok: false, soundChoice: choice, error };
+    playbackState = 'unavailable';
+    return { ok: false, soundChoice: choice, playbackState, error };
   }
 }
 
 export async function switchFocusSound(soundChoice) {
   const choice = normalizeSoundChoice(soundChoice);
-  if (choice === currentSoundChoice && currentPlayer) return { ok: true, soundChoice: choice };
+  if (choice === currentSoundChoice && currentPlayer) return { ok: true, soundChoice: choice, playbackState };
   return playFocusSound(choice);
+}
+
+export async function pauseFocusSound() {
+  if (!currentPlayer) {
+    playbackState = currentSoundChoice === 'none' || currentSoundChoice === 'own_music' ? 'stopped' : 'unavailable';
+    return { ok: false, soundChoice: currentSoundChoice, playbackState };
+  }
+  try {
+    currentPlayer.pause();
+    playbackState = 'paused';
+    return { ok: true, soundChoice: currentSoundChoice, playbackState };
+  } catch (error) {
+    if (__DEV__) console.warn('[focus-sounds] pause failed', error?.message ?? error);
+    playbackState = 'unavailable';
+    return { ok: false, soundChoice: currentSoundChoice, playbackState, error };
+  }
+}
+
+export async function resumeFocusSound() {
+  if (currentSoundChoice === 'none' || currentSoundChoice === 'own_music') {
+    playbackState = 'stopped';
+    return { ok: true, soundChoice: currentSoundChoice, playbackState };
+  }
+  if (!currentPlayer) {
+    return playFocusSound(currentSoundChoice);
+  }
+  try {
+    currentPlayer.play();
+    playbackState = 'playing';
+    return { ok: true, soundChoice: currentSoundChoice, playbackState };
+  } catch (error) {
+    if (__DEV__) console.warn('[focus-sounds] resume failed', error?.message ?? error);
+    playbackState = 'unavailable';
+    return { ok: false, soundChoice: currentSoundChoice, playbackState, error };
+  }
+}
+
+export function isFocusSoundPlaying() {
+  return playbackState === 'playing' && Boolean(currentPlayer);
+}
+
+export function getCurrentSoundChoice() {
+  return currentSoundChoice;
 }

@@ -22,6 +22,43 @@ const UI = {
 };
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{12}$/i;
+const FLOW_BLOCK_OPTIONS = [15, 20, 25, 30, 35, 40, 45, 50, 60, 75, 90];
+const BREAK_OPTIONS = [0, 5, 10, 15, 20];
+const ROUND_OPTIONS = [1, 2, 3, 4, 5];
+const TIMER_OPTIONS = [
+  {
+    mode: 'open_ended',
+    label: 'Open-ended',
+    subtext: 'No timer. Just lock in.',
+    flowBlockMinutes: null,
+    breakMinutes: null,
+    rounds: null,
+  },
+  {
+    mode: 'pomodoro',
+    label: 'Pomodoro',
+    subtext: '25 min flow · 5 min break · 4 rounds',
+    flowBlockMinutes: 25,
+    breakMinutes: 5,
+    rounds: 4,
+  },
+  {
+    mode: 'deep_flow',
+    label: 'Deep Flow',
+    subtext: '50 min flow · 10 min break · 2 rounds',
+    flowBlockMinutes: 50,
+    breakMinutes: 10,
+    rounds: 2,
+  },
+  {
+    mode: 'custom',
+    label: 'Custom',
+    subtext: 'Choose your flow block, breaks, and rounds.',
+    flowBlockMinutes: 45,
+    breakMinutes: 10,
+    rounds: 2,
+  },
+];
 
 function formatElapsed(startedAt, now) {
   const seconds = Math.max(0, Math.floor((now - new Date(startedAt).getTime()) / 1000));
@@ -37,9 +74,66 @@ function durationCopy(minutes) {
   return value < 1 ? '<1 min' : `${value} min`;
 }
 
+function plannedTotalMinutes(flowBlockMinutes, breakMinutes, rounds) {
+  const flow = Number(flowBlockMinutes ?? 0);
+  const pause = Number(breakMinutes ?? 0);
+  const count = Number(rounds ?? 0);
+  if (!flow || !count) return null;
+  return flow * count + pause * Math.max(count - 1, 0);
+}
+
+function formatPlannedDuration(minutes) {
+  const value = Number(minutes ?? 0);
+  if (!value) return '';
+  const hours = Math.floor(value / 60);
+  const remainder = value % 60;
+  if (!hours) return `${remainder} min`;
+  if (!remainder) return `${hours}h`;
+  return `${hours}h ${remainder}m`;
+}
+
+function timerSummary({ flowBlockMinutes, breakMinutes, rounds }) {
+  if (!flowBlockMinutes || !rounds) return null;
+  const breakCount = breakMinutes > 0 ? Math.max(rounds - 1, 0) : 0;
+  const total = plannedTotalMinutes(flowBlockMinutes, breakMinutes, rounds);
+  const blockCopy = `${rounds} flow ${rounds === 1 ? 'block' : 'blocks'}`;
+  const breakCopy = breakCount === 0 ? 'no breaks' : `${breakCount} ${breakCount === 1 ? 'break' : 'breaks'}`;
+  return `${blockCopy} · ${breakCopy} · ${formatPlannedDuration(total)} total`;
+}
+
+function timerLabel(mode) {
+  return TIMER_OPTIONS.find((option) => option.mode === mode)?.label ?? 'Open-ended';
+}
+
 function getTaskId(task) {
   const candidate = task?.remote_id ?? task?.id ?? null;
   return UUID_PATTERN.test(String(candidate ?? '')) ? candidate : null;
+}
+
+function WheelLikePicker({ label, options, value, suffix = '', onChange }) {
+  return (
+    <View style={styles.pickerGroup}>
+      <Text style={styles.pickerLabel}>{label}</Text>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.pickerOptions}>
+        {options.map((option) => {
+          const active = option === value;
+          return (
+            <Pressable
+              key={option}
+              style={[styles.pickerOption, active && styles.pickerOptionActive]}
+              onPress={() => onChange(option)}>
+              <Text style={[styles.pickerOptionText, active && styles.pickerOptionTextActive]}>
+                {option}{suffix ? ` ${suffix}` : ''}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+    </View>
+  );
 }
 
 export default function FlowStateScreen() {
@@ -57,6 +151,10 @@ export default function FlowStateScreen() {
   const [isStarting, setIsStarting] = useState(false);
   const [isEnding, setIsEnding] = useState(false);
   const [confirmExitOpen, setConfirmExitOpen] = useState(false);
+  const [timerMode, setTimerMode] = useState('open_ended');
+  const [customFlowBlockMinutes, setCustomFlowBlockMinutes] = useState(45);
+  const [customBreakMinutes, setCustomBreakMinutes] = useState(10);
+  const [customRounds, setCustomRounds] = useState(2);
   const [now, setNow] = useState(Date.now());
 
   const isActive = Boolean(activeFlow && !activeFlow.ended_at && !endedSummary);
@@ -98,6 +196,28 @@ export default function FlowStateScreen() {
     [activeTasks, selectedTaskId],
   );
 
+  const selectedTimerConfig = useMemo(() => {
+    if (timerMode === 'custom') {
+      const total = plannedTotalMinutes(customFlowBlockMinutes, customBreakMinutes, customRounds);
+      return {
+        timerMode: 'custom',
+        flowBlockMinutes: customFlowBlockMinutes,
+        breakMinutes: customBreakMinutes,
+        rounds: customRounds,
+        plannedTotalMinutes: total,
+      };
+    }
+    const preset = TIMER_OPTIONS.find((option) => option.mode === timerMode) ?? TIMER_OPTIONS[0];
+    const total = plannedTotalMinutes(preset.flowBlockMinutes, preset.breakMinutes, preset.rounds);
+    return {
+      timerMode: preset.mode,
+      flowBlockMinutes: preset.flowBlockMinutes,
+      breakMinutes: preset.breakMinutes,
+      rounds: preset.rounds,
+      plannedTotalMinutes: total,
+    };
+  }, [customBreakMinutes, customFlowBlockMinutes, customRounds, timerMode]);
+
   async function beginFlowState() {
     if (__DEV__) console.log('[flow-state] start button pressed');
     if (startInFlightRef.current || isStarting) {
@@ -124,6 +244,7 @@ export default function FlowStateScreen() {
         focusLabel: entryMode === 'label' ? label : null,
         displayLabel: entryMode === 'task' ? selectedTask?.title : label,
         soundChoice: 'none',
+        ...selectedTimerConfig,
       });
       setActiveFlow(record);
     } catch (error) {
@@ -168,6 +289,11 @@ export default function FlowStateScreen() {
 
   if (activeFlow) {
     const label = activeFlow.display_label ?? activeFlow.focus_label ?? 'Flow State';
+    const activeTimerSummary = timerSummary({
+      flowBlockMinutes: activeFlow.flow_block_minutes,
+      breakMinutes: activeFlow.break_minutes,
+      rounds: activeFlow.rounds,
+    });
     return (
       <View style={[styles.root, { paddingTop: insets.top + 28, paddingBottom: insets.bottom + 24 }]}>
         <Text style={styles.kicker}>Flow State</Text>
@@ -175,6 +301,12 @@ export default function FlowStateScreen() {
         <Text style={styles.focusLabel}>{label}</Text>
         <Text style={styles.timer}>{formatElapsed(activeFlow.started_at, now)}</Text>
         <Text style={styles.subtitle}>Stay with one thing.</Text>
+
+        <View style={styles.soundPanel}>
+          <Text style={styles.panelLabel}>Timer</Text>
+          <Text style={styles.panelValue}>{timerLabel(activeFlow.timer_mode)}</Text>
+          <Text style={styles.panelHint}>{activeTimerSummary ?? 'No timer. Just lock in.'}</Text>
+        </View>
 
         <View style={styles.soundPanel}>
           <Text style={styles.panelLabel}>Sound</Text>
@@ -267,6 +399,73 @@ export default function FlowStateScreen() {
           <Text style={styles.examples}>study, clean room, design, write</Text>
         </>
       )}
+
+      <View style={styles.timerSection}>
+        <Text style={styles.sectionTitle}>How do you want to lock in?</Text>
+        <View style={styles.timerGrid}>
+          {TIMER_OPTIONS.map((option) => {
+            const active = timerMode === option.mode;
+            const summary = option.mode === 'open_ended'
+              ? option.subtext
+              : timerSummary({
+                  flowBlockMinutes: option.mode === 'custom' ? customFlowBlockMinutes : option.flowBlockMinutes,
+                  breakMinutes: option.mode === 'custom' ? customBreakMinutes : option.breakMinutes,
+                  rounds: option.mode === 'custom' ? customRounds : option.rounds,
+                }) ?? option.subtext;
+            return (
+              <Pressable
+                key={option.mode}
+                style={[styles.timerCard, active && styles.timerCardActive]}
+                onPress={() => {
+                  setTimerMode(option.mode);
+                  setMessage(null);
+                }}>
+                <View style={styles.timerCardHeader}>
+                  <Text style={[styles.timerCardTitle, active && styles.timerCardTitleActive]}>{option.label}</Text>
+                  {active ? <Feather name="check" size={14} color={UI.blue} /> : null}
+                </View>
+                <Text style={styles.timerCardSubtext}>{option.subtext}</Text>
+                {option.mode !== 'open_ended' ? <Text style={styles.timerCardSummary}>{summary}</Text> : null}
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {timerMode === 'custom' ? (
+          <View style={styles.customTimerPanel}>
+            <WheelLikePicker
+              label="Flow block"
+              options={FLOW_BLOCK_OPTIONS}
+              value={customFlowBlockMinutes}
+              suffix="min"
+              onChange={setCustomFlowBlockMinutes}
+            />
+            <WheelLikePicker
+              label="Break"
+              options={BREAK_OPTIONS}
+              value={customBreakMinutes}
+              suffix="min"
+              onChange={setCustomBreakMinutes}
+            />
+            <WheelLikePicker
+              label="Rounds"
+              options={ROUND_OPTIONS}
+              value={customRounds}
+              onChange={setCustomRounds}
+            />
+          </View>
+        ) : null}
+
+        <Text style={styles.timerSummaryText}>
+          {selectedTimerConfig.timerMode === 'open_ended'
+            ? 'No timer. Just lock in.'
+            : timerSummary({
+                flowBlockMinutes: selectedTimerConfig.flowBlockMinutes,
+                breakMinutes: selectedTimerConfig.breakMinutes,
+                rounds: selectedTimerConfig.rounds,
+              })}
+        </Text>
+      </View>
 
       {message ? <Text style={styles.message}>{message}</Text> : null}
 
@@ -387,6 +586,109 @@ const styles = StyleSheet.create({
     color: UI.faint,
     fontSize: 12,
     marginTop: 10,
+  },
+  timerSection: {
+    marginTop: 22,
+    paddingTop: 18,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(255, 255, 255, 0.08)',
+  },
+  sectionTitle: {
+    color: UI.text,
+    fontSize: 16,
+    fontWeight: '700',
+    marginBottom: 12,
+  },
+  timerGrid: {
+    gap: 9,
+  },
+  timerCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: UI.border,
+    backgroundColor: UI.panelSoft,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+  },
+  timerCardActive: {
+    borderColor: 'rgba(134, 183, 255, 0.48)',
+    backgroundColor: 'rgba(134, 183, 255, 0.11)',
+  },
+  timerCardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  timerCardTitle: {
+    color: UI.text,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  timerCardTitleActive: {
+    color: UI.blue,
+  },
+  timerCardSubtext: {
+    color: UI.muted,
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: 5,
+  },
+  timerCardSummary: {
+    color: UI.blue,
+    fontSize: 12,
+    marginTop: 8,
+  },
+  customTimerPanel: {
+    marginTop: 12,
+    gap: 12,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.08)',
+    backgroundColor: 'rgba(255, 255, 255, 0.035)',
+    padding: 12,
+  },
+  pickerGroup: {
+    gap: 8,
+  },
+  pickerLabel: {
+    color: UI.faint,
+    fontSize: 10,
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+  },
+  pickerOptions: {
+    gap: 8,
+    paddingRight: 2,
+  },
+  pickerOption: {
+    minWidth: 58,
+    height: 38,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: UI.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+  },
+  pickerOptionActive: {
+    borderColor: 'rgba(134, 183, 255, 0.5)',
+    backgroundColor: 'rgba(134, 183, 255, 0.16)',
+  },
+  pickerOptionText: {
+    color: UI.muted,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  pickerOptionTextActive: {
+    color: UI.text,
+  },
+  timerSummaryText: {
+    color: UI.blue,
+    fontSize: 13,
+    lineHeight: 18,
+    marginTop: 12,
   },
   message: {
     color: UI.blue,

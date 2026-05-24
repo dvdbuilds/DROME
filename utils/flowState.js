@@ -75,9 +75,26 @@ function cleanLabel(value) {
   return String(value ?? '').trim() || null;
 }
 
+function normalizeTimerMode(value) {
+  return ['open_ended', 'pomodoro', 'deep_flow', 'custom'].includes(String(value))
+    ? String(value)
+    : 'open_ended';
+}
+
+function nullablePositiveInteger(value) {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function nullableNonNegativeInteger(value) {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
 function normalizeRecord(record = {}) {
   const now = new Date().toISOString();
   const id = UUID_PATTERN.test(String(record.id ?? '')) ? record.id : createUuid();
+  const timerMode = normalizeTimerMode(record.timer_mode ?? record.timerMode);
   return {
     id,
     user_id: record.user_id,
@@ -89,6 +106,19 @@ function normalizeRecord(record = {}) {
     duration_minutes: record.duration_minutes ?? null,
     completed_task: record.completed_task === true,
     sound_choice: record.sound_choice ?? record.soundChoice ?? 'none',
+    timer_mode: timerMode,
+    flow_block_minutes: timerMode === 'open_ended'
+      ? null
+      : nullablePositiveInteger(record.flow_block_minutes ?? record.flowBlockMinutes),
+    break_minutes: timerMode === 'open_ended'
+      ? null
+      : nullableNonNegativeInteger(record.break_minutes ?? record.breakMinutes),
+    rounds: timerMode === 'open_ended'
+      ? null
+      : nullablePositiveInteger(record.rounds),
+    planned_total_minutes: timerMode === 'open_ended'
+      ? null
+      : nullablePositiveInteger(record.planned_total_minutes ?? record.plannedTotalMinutes),
     source: record.source ?? 'solo',
     created_at: record.created_at ?? now,
     updated_at: record.updated_at ?? now,
@@ -106,6 +136,11 @@ function remoteStartPayload(record) {
     duration_minutes: null,
     completed_task: false,
     sound_choice: record.sound_choice,
+    timer_mode: record.timer_mode,
+    flow_block_minutes: record.flow_block_minutes,
+    break_minutes: record.break_minutes,
+    rounds: record.rounds,
+    planned_total_minutes: record.planned_total_minutes,
     source: record.source,
     created_at: record.created_at,
     updated_at: record.updated_at,
@@ -125,7 +160,18 @@ async function getStoredFlowStateById(flowStateId) {
   return recent.find((item) => item?.id === flowStateId) ?? null;
 }
 
-export function createFlowStateRecord({ userId, taskId = null, focusLabel = null, soundChoice = 'none', displayLabel = null } = {}) {
+export function createFlowStateRecord({
+  userId,
+  taskId = null,
+  focusLabel = null,
+  soundChoice = 'none',
+  displayLabel = null,
+  timerMode = 'open_ended',
+  flowBlockMinutes = null,
+  breakMinutes = null,
+  rounds = null,
+  plannedTotalMinutes = null,
+} = {}) {
   const id = createUuid();
   const now = new Date().toISOString();
   return normalizeRecord({
@@ -139,6 +185,11 @@ export function createFlowStateRecord({ userId, taskId = null, focusLabel = null
     duration_minutes: null,
     completed_task: false,
     sound_choice: soundChoice,
+    timer_mode: timerMode,
+    flow_block_minutes: flowBlockMinutes,
+    break_minutes: breakMinutes,
+    rounds,
+    planned_total_minutes: plannedTotalMinutes,
     source: 'solo',
     created_at: now,
     updated_at: now,
@@ -196,7 +247,17 @@ export async function syncFlowStateEnd(record) {
   return { ok: true, data };
 }
 
-export async function startFlowState({ taskId = null, focusLabel = null, displayLabel = null, soundChoice = 'none' } = {}) {
+export async function startFlowState({
+  taskId = null,
+  focusLabel = null,
+  displayLabel = null,
+  soundChoice = 'none',
+  timerMode = 'open_ended',
+  flowBlockMinutes = null,
+  breakMinutes = null,
+  rounds = null,
+  plannedTotalMinutes = null,
+} = {}) {
   if (__DEV__) console.log('[flow-state] startFlowState called');
   if (startFlowStatePromise) {
     if (__DEV__) console.log('[flow-state] duplicate start blocked');
@@ -213,7 +274,18 @@ export async function startFlowState({ taskId = null, focusLabel = null, display
 
     const userId = await getCurrentUserId();
     if (!userId) throw new Error('Missing user id.');
-    const record = createFlowStateRecord({ userId, taskId, focusLabel, displayLabel, soundChoice });
+    const record = createFlowStateRecord({
+      userId,
+      taskId,
+      focusLabel,
+      displayLabel,
+      soundChoice,
+      timerMode,
+      flowBlockMinutes,
+      breakMinutes,
+      rounds,
+      plannedTotalMinutes,
+    });
     if (__DEV__) console.log('[flow-state] generated id', record.id);
     await writeJson(ACTIVE_FLOW_STATE_KEY, record);
     if (__DEV__) console.log('[flow-state] saved active id', record.id);
@@ -226,6 +298,7 @@ export async function startFlowState({ taskId = null, focusLabel = null, display
       has_task: Boolean(taskId),
       has_focus_label: Boolean(focusLabel && !taskId),
       sound_choice: record.sound_choice,
+      timer_mode: record.timer_mode,
       mode: 'solo',
     });
     return record;

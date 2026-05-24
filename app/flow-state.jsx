@@ -758,6 +758,16 @@ export default function FlowStateScreen() {
       <Text style={styles.title}>Lock into one thing.</Text>
       <Text style={styles.subtitle}>{"Choose what you're focusing on. DROME will keep the space clean."}</Text>
 
+      <View style={styles.circlePrompt}>
+        <View style={styles.circlePromptText}>
+          <Text style={styles.panelLabel}>Want to lock in with others?</Text>
+          <Text style={styles.panelHint}>CIRCLE is a quiet accountability room.</Text>
+        </View>
+        <Pressable style={styles.circlePromptButton} onPress={() => router.push('/circle')}>
+          <Text style={styles.circlePromptButtonText}>Open CIRCLE</Text>
+        </Pressable>
+      </View>
+
       <View style={styles.modeRow}>
         <Pressable
           style={[styles.modeButton, entryMode === 'task' && styles.modeButtonActive]}
@@ -988,6 +998,37 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 8,
     marginBottom: 16,
+  },
+  circlePrompt: {
+    minHeight: 70,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: UI.border,
+    backgroundColor: UI.panelSoft,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    marginBottom: 18,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  circlePromptText: {
+    flex: 1,
+  },
+  circlePromptButton: {
+    minHeight: 38,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: 'rgba(134, 183, 255, 0.36)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  circlePromptButtonText: {
+    color: UI.blue,
+    fontSize: 12,
+    fontWeight: '700',
   },
   modeButton: {
     flex: 1,

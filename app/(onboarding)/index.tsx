@@ -56,6 +56,7 @@ export default function OnboardingIndex() {
   const [mode, setMode] = useState<AuthMode>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [socialBusy, setSocialBusy] = useState<string | null>(null);
@@ -174,6 +175,31 @@ export default function OnboardingIndex() {
           fontFamily: TYPE.sans,
           fontSize: 15,
           color: UI.text,
+        },
+        passwordRow: {
+          height: 52,
+          borderRadius: 14,
+          marginBottom: 12,
+          backgroundColor: 'rgba(255, 255, 255, 0.045)',
+          borderWidth: 1,
+          borderColor: UI.border,
+          flexDirection: 'row',
+          alignItems: 'center',
+        },
+        passwordInput: {
+          flex: 1,
+          height: '100%',
+          paddingLeft: 14,
+          paddingRight: 8,
+          fontFamily: TYPE.sans,
+          fontSize: 15,
+          color: UI.text,
+        },
+        passwordToggle: {
+          width: 50,
+          height: '100%',
+          alignItems: 'center',
+          justifyContent: 'center',
         },
         banner: {
           paddingHorizontal: 12,
@@ -378,15 +404,28 @@ export default function OnboardingIndex() {
             editable={!isSubmitDisabled}
             style={stylesThemed.input}
           />
-          <TextInput
-            value={password}
-            onChangeText={setPassword}
-            placeholder="Password"
-            placeholderTextColor="rgba(244, 247, 255, 0.32)"
-            secureTextEntry
-            editable={!isSubmitDisabled}
-            style={stylesThemed.input}
-          />
+          <View style={stylesThemed.passwordRow}>
+            <TextInput
+              value={password}
+              onChangeText={setPassword}
+              placeholder="Password"
+              placeholderTextColor="rgba(244, 247, 255, 0.32)"
+              secureTextEntry={!showPassword}
+              editable={!isSubmitDisabled}
+              autoCapitalize="none"
+              autoCorrect={false}
+              textContentType={mode === 'login' ? 'password' : 'newPassword'}
+              style={stylesThemed.passwordInput}
+            />
+            <Pressable
+              style={stylesThemed.passwordToggle}
+              onPress={() => setShowPassword((current) => !current)}
+              disabled={isSubmitDisabled}
+              accessibilityRole="button"
+              accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}>
+              <Feather name={showPassword ? 'eye-off' : 'eye'} size={18} color={UI.muted} />
+            </Pressable>
+          </View>
 
           <Pressable
             onPress={onSubmit}

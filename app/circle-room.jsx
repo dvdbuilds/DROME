@@ -3,7 +3,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import * as Clipboard from 'expo-clipboard';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, RefreshControl, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/utils/AuthContext';
@@ -14,6 +14,7 @@ import {
   getCircleParticipants,
   getCircleReceipt,
   getCircleRoom,
+  leaveCircleRoom,
   saveCircleCheckin,
   startCircleRoom,
   subscribeToCircleRoom,
@@ -380,6 +381,36 @@ export default function CircleRoomScreen() {
     }
   }
 
+  async function performLeaveCircle() {
+    if (isWorking || !roomIdValue) return;
+    setIsWorking(true);
+    setMessage(null);
+    try {
+      await leaveCircleRoom(roomIdValue);
+      router.replace('/circle');
+    } catch (error) {
+      setMessage(error?.message || "Couldn't leave CIRCLE right now.");
+    } finally {
+      setIsWorking(false);
+    }
+  }
+
+  function leaveCircle() {
+    if (isWorking || !room || !['waiting', 'active'].includes(room.status)) return;
+    if (isHost && room.status === 'active') {
+      Alert.alert(
+        'Leave CIRCLE?',
+        'The room will keep running. You can come back while it is active.',
+        [
+          { text: 'Stay', style: 'cancel' },
+          { text: 'Leave', style: 'default', onPress: () => { void performLeaveCircle(); } },
+        ],
+      );
+      return;
+    }
+    void performLeaveCircle();
+  }
+
   async function saveCheckin() {
     if (isWorking) return;
     setIsWorking(true);
@@ -716,6 +747,11 @@ export default function CircleRoomScreen() {
         <Pressable style={styles.secondaryButton} onPress={loadRoom}>
           <Text style={styles.secondaryText}>Refresh room</Text>
         </Pressable>
+        {room?.status === 'waiting' || room?.status === 'active' ? (
+          <Pressable style={styles.leaveButton} onPress={leaveCircle} disabled={isWorking}>
+            <Text style={styles.leaveButtonText}>Leave CIRCLE</Text>
+          </Pressable>
+        ) : null}
       </View>
     </ScrollView>
   );
@@ -1067,6 +1103,20 @@ const styles = StyleSheet.create({
   secondaryText: {
     color: UI.text,
     fontSize: 14,
+    fontWeight: '700',
+  },
+  leaveButton: {
+    minHeight: 48,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(244, 247, 255, 0.16)',
+    backgroundColor: 'rgba(255, 255, 255, 0.025)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  leaveButtonText: {
+    color: UI.muted,
+    fontSize: 13,
     fontWeight: '700',
   },
   bottomActions: {

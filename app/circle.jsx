@@ -5,13 +5,15 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useAuth } from '@/utils/AuthContext';
+import { trackEvent } from '@/utils/analytics';
 import {
   createCircleRoom,
   joinCircleRoomByCode,
   joinPublicCircleRoom,
 } from '@/utils/circle';
-import { trackEvent } from '@/utils/analytics';
 import { ensureDisplayName } from '@/utils/profile';
+import { isPremium } from '@/utils/subscription';
 
 const UI = {
   bg: '#030508',
@@ -55,6 +57,7 @@ function normalizeInviteCode(value) {
 export default function CircleScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { user } = useAuth();
   const [mode, setMode] = useState(null);
   const [roomName, setRoomName] = useState('');
   const [durationMinutes, setDurationMinutes] = useState(45);
@@ -92,6 +95,29 @@ export default function CircleScreen() {
     }, [router]),
   );
 
+  async function openCreateMode() {
+    if (isWorking) return;
+    setMessage(null);
+    setIsWorking(true);
+    try {
+      const premium = await isPremium(user?.id);
+      if (!premium) {
+        trackEvent('circle_hosting_gate_shown');
+        setMode('hosting_gate');
+        return;
+      }
+      setMode(mode === 'create' ? null : 'create');
+    } catch (error) {
+      if (__DEV__) {
+        console.warn('[circle] hosting gate check failed', { message: error?.message });
+      }
+      trackEvent('circle_hosting_gate_shown');
+      setMode('hosting_gate');
+    } finally {
+      setIsWorking(false);
+    }
+  }
+
   async function openPublicRoom(roomType) {
     if (isWorking) return;
     setIsWorking(true);
@@ -103,7 +129,7 @@ export default function CircleScreen() {
       if (__DEV__) {
         console.warn('[circle] public room open failed', { code: error?.code, message: error?.message });
       }
-      setMessage("Couldn't create CIRCLE right now. Try again.");
+      setMessage("Couldn't open CIRCLE right now. Try again.");
     } finally {
       setIsWorking(false);
     }
@@ -117,6 +143,12 @@ export default function CircleScreen() {
     setIsWorking(true);
     setMessage(null);
     try {
+      const premium = await isPremium(user?.id);
+      if (!premium) {
+        trackEvent('circle_hosting_gate_shown');
+        setMode('hosting_gate');
+        return;
+      }
       const room = await createCircleRoom({
         title: roomName.trim(),
         durationMinutes,
@@ -193,6 +225,7 @@ export default function CircleScreen() {
                 <Feather name="arrow-right" size={18} color={UI.blue} />
               </View>
               <Text style={styles.roomCopy}>{room.copy}</Text>
+              <Text style={styles.roomAction}>Join room</Text>
             </Pressable>
           ))}
         </View>
@@ -204,10 +237,7 @@ export default function CircleScreen() {
         <View style={styles.modeRow}>
           <Pressable
             style={[styles.modeButton, mode === 'create' && styles.modeButtonActive]}
-            onPress={() => {
-              setMode(mode === 'create' ? null : 'create');
-              setMessage(null);
-            }}>
+            onPress={openCreateMode}>
             <Text style={[styles.modeText, mode === 'create' && styles.modeTextActive]}>Create room</Text>
           </Pressable>
           <Pressable
@@ -245,6 +275,30 @@ export default function CircleScreen() {
             <Pressable style={styles.primaryButton} onPress={createPrivateRoom} disabled={isWorking}>
               <Text style={styles.primaryText}>Create CIRCLE</Text>
             </Pressable>
+          </View>
+        ) : null}
+
+        {mode === 'hosting_gate' ? (
+          <View style={styles.formCard}>
+            <Text style={styles.gateTitle}>Hosting CIRCLE rooms is a premium feature.</Text>
+            <Text style={styles.sectionCopy}>You can still join rooms with an invite code.</Text>
+            <View style={styles.gateActions}>
+              <Pressable
+                style={styles.primaryButton}
+                onPress={() => router.push({ pathname: '/paywall', params: { trigger_reason: 'circle_hosting' } })}
+                disabled={isWorking}>
+                <Text style={styles.primaryText}>Upgrade</Text>
+              </Pressable>
+              <Pressable
+                style={styles.secondaryButton}
+                onPress={() => {
+                  setMode('join');
+                  setMessage(null);
+                }}
+                disabled={isWorking}>
+                <Text style={styles.secondaryText}>Join with code</Text>
+              </Pressable>
+            </View>
           </View>
         ) : null}
 
@@ -362,6 +416,12 @@ const styles = StyleSheet.create({
     lineHeight: 17,
     marginTop: 12,
   },
+  roomAction: {
+    color: UI.blue,
+    fontSize: 12,
+    fontWeight: '800',
+    marginTop: 12,
+  },
   modeRow: {
     flexDirection: 'row',
     gap: 10,
@@ -413,6 +473,14 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     letterSpacing: 1,
   },
+  gateTitle: {
+    color: UI.text,
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  gateActions: {
+    gap: 10,
+  },
   helperText: {
     color: UI.muted,
     fontSize: 12,
@@ -455,6 +523,20 @@ const styles = StyleSheet.create({
     color: '#08111F',
     fontSize: 14,
     fontWeight: '800',
+  },
+  secondaryButton: {
+    height: 50,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: UI.border,
+    backgroundColor: UI.panelSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  secondaryText: {
+    color: UI.text,
+    fontSize: 14,
+    fontWeight: '700',
   },
   message: {
     color: UI.blue,

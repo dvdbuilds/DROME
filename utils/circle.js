@@ -332,6 +332,35 @@ export async function updateCircleParticipantStatus({ roomId, status } = {}) {
   return data;
 }
 
+export async function leaveCircleRoom(roomId) {
+  await ensureOnline();
+  const user = await getCurrentUser();
+  const [room] = await Promise.all([getCircleRoom(roomId)]);
+  const leftAt = new Date().toISOString();
+  const { data, error } = await supabase
+    .from('circle_participants')
+    .update({
+      status: 'left',
+      left_at: leftAt,
+      updated_at: leftAt,
+    })
+    .eq('room_id', roomId)
+    .eq('user_id', user.id)
+    .select(PARTICIPANT_COLUMNS)
+    .single();
+
+  if (error) {
+    throw error;
+  }
+
+  trackEvent('circle_left', {
+    room_type: room?.room_type ?? 'unknown',
+    visibility: room?.visibility ?? 'unknown',
+    was_host: room?.host_user_id === user.id,
+  });
+  return data;
+}
+
 export function calculateLockedMinutes(room, participant) {
   const roomStartedAt = new Date(room?.started_at ?? participant?.joined_at ?? Date.now()).getTime();
   const participantJoinedAt = new Date(participant?.joined_at ?? room?.started_at ?? Date.now()).getTime();

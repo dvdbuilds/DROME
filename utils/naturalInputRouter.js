@@ -1,6 +1,6 @@
 import { trackEvent } from './analytics';
 import { extractTaskDrafts } from './brainDump';
-import { parseRhythmWithClaude } from './aiClient';
+import { analyzeBrainDumpWithClaude, parseRhythmWithClaude } from './aiClient';
 import {
   detectRecurringSegments,
   parseRhythmTextRuleBased,
@@ -9,6 +9,8 @@ import {
 const VALID_TYPES = new Set([
   'one_time_task',
   'recurring_rhythm',
+  'tasks',
+  'rhythms',
   'mixed',
   'multi_item_dump',
   'nudge',
@@ -142,8 +144,8 @@ function safeRoute(result, source, usedAi = false) {
 }
 
 function defaultDestination(inputType, source) {
-  if (inputType === 'recurring_rhythm') return 'rhythms';
-  if (inputType === 'one_time_task' || inputType === 'multi_item_dump') return 'tasks';
+  if (inputType === 'recurring_rhythm' || inputType === 'rhythms') return 'rhythms';
+  if (inputType === 'one_time_task' || inputType === 'multi_item_dump' || inputType === 'tasks') return 'tasks';
   if (inputType === 'mixed') return source === 'rhythm_nlp' ? 'brain_dump' : 'brain_dump';
   if (inputType === 'nudge') return 'nudge';
   return null;
@@ -173,6 +175,119 @@ function mergeRuleFallback(text, aiResult) {
   return fallback;
 }
 
+function escapeRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function taskFallbackText(text) {
+  const segments = detectRecurringSegments(text);
+  if (segments.length === 0) {
+    return text;
+  }
+
+  return segments
+    .reduce(
+      (remaining, segment) => remaining.replace(new RegExp(`\\b${escapeRegex(segment)}\\b`, 'gi'), ' '),
+      String(text ?? ''),
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function mergeBrainDumpTaskFallback(text, result = {}) {
+  const fallbackText = taskFallbackText(text);
+  const fallbackWordCount = String(fallbackText ?? '').trim().split(/\s+/).filter(Boolean).length;
+  const fallbackTasks = fallbackWordCount <= 8 ? extractTaskDrafts(fallbackText) : [];
+  if (fallbackTasks.length !== 1) {
+    return result;
+  }
+
+  const tasks = Array.isArray(result.tasks) ? result.tasks : [];
+  const existing = new Set(
+    tasks
+      .map((task) =>
+        String(task?.title ?? '')
+          .trim()
+          .toLowerCase()
+          .replace(/\s+/g, ' '),
+      )
+      .filter(Boolean),
+  );
+  const mergedTasks = [
+    ...tasks,
+    ...fallbackTasks.filter((task) => {
+      const key = String(task?.title ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+      if (!key || existing.has(key)) return false;
+      existing.add(key);
+      return true;
+    }),
+  ];
+
+  if (mergedTasks.length === tasks.length) {
+    return result;
+  }
+
+  if (__DEV__ && tasks.length === 0) {
+    console.log('[brain-dump] fallback task created', { reason: 'simple_action_phrase' });
+  }
+
+  const rhythms = Array.isArray(result.rhythms) ? result.rhythms : [];
+  return {
+    ...result,
+    input_type: rhythms.length > 0 ? 'mixed' : mergedTasks.length > 1 ? 'multi_item_dump' : 'one_time_task',
+    tasks: mergedTasks,
+    needs_clarification: false,
+    suggested_destination: rhythms.length > 0 ? 'brain_dump' : 'tasks',
+    message: rhythms.length > 0 ? 'I found both tasks and rhythms.' : null,
+    confidence: Math.max(Number(result.confidence ?? 0), 0.7),
+  };
+}
+
+function mergeBrainDumpAiResult(text, aiResult = {}) {
+  const ruleResult = parseRhythmTextRuleBased(text);
+  const aiTasks = Array.isArray(aiResult.tasks) ? aiResult.tasks : [];
+  const aiRhythms = Array.isArray(aiResult.rhythms) ? aiResult.rhythms : [];
+  const ruleRhythms = Array.isArray(ruleResult.rhythms) ? ruleResult.rhythms : [];
+  const rhythms = aiRhythms.length > 0 ? aiRhythms : ruleRhythms;
+  const hasTasks = aiTasks.length > 0;
+  const hasRhythms = rhythms.length > 0;
+
+  if (__DEV__) {
+    console.log('[brain-dump] ai result used', {
+      taskCount: aiTasks.length,
+      rhythmCount: aiRhythms.length,
+      ruleRhythmCount: ruleRhythms.length,
+      inputType: aiResult.input_type ?? null,
+    });
+  }
+
+  const base = {
+    ...aiResult,
+    tasks: aiTasks,
+    rhythms,
+    input_type:
+      hasTasks && hasRhythms
+        ? 'mixed'
+        : hasTasks
+          ? 'one_time_task'
+          : hasRhythms
+            ? 'recurring_rhythm'
+            : aiResult.input_type === 'too_vague'
+            ? 'too_vague'
+            : aiResult.input_type ?? ruleResult.input_type,
+    suggested_destination: hasTasks && hasRhythms
+      ? 'brain_dump'
+      : hasRhythms
+        ? 'rhythms'
+        : hasTasks
+          ? 'tasks'
+          : aiResult.suggested_destination ?? ruleResult.suggested_destination,
+    message: hasTasks && hasRhythms ? 'I found both tasks and rhythms.' : aiResult.message ?? ruleResult.message,
+  };
+
+  return base;
+}
+
 export async function routeNaturalInput(text, source, options = {}) {
   const trimmed = String(text ?? '').trim();
   if (!trimmed) {
@@ -193,7 +308,49 @@ export async function routeNaturalInput(text, source, options = {}) {
   }
 
   const shouldTryAi = options.isPremium === true && options.isOnline !== false;
-  if (shouldTryAi) {
+  if (__DEV__) {
+    console.log('[brain-dump] selected parser', {
+      parserName: source === 'brain_dump' && shouldTryAi ? 'ai-brain-dump' : shouldTryAi ? 'parse-rhythm' : 'rules',
+      useAI: shouldTryAi,
+      premium: options.isPremium === true,
+    });
+  }
+
+  if (source === 'brain_dump' && shouldTryAi) {
+    const ai = await analyzeBrainDumpWithClaude(trimmed, {
+      userId: options.userId,
+      isPremium: true,
+    });
+
+    if (ai.ok) {
+      const merged = mergeBrainDumpAiResult(trimmed, ai);
+      const guarded = validateAndRepairNaturalInputResult(trimmed, merged, source);
+      return safeRoute(guarded, source, true);
+    }
+
+    if (__DEV__) {
+      console.log('[brain-dump] ai-brain-dump failed; skipping broad fallback', {
+        reasonType: ai.reasonType,
+        textLength: trimmed.length,
+      });
+    }
+    return safeRoute(
+      {
+        input_type: 'too_vague',
+        tasks: [],
+        rhythms: [],
+        nudges: [],
+        needs_clarification: true,
+        suggested_destination: null,
+        message: ai.message ?? 'AI extraction is unavailable right now. Try again in a moment.',
+        confidence: 0.4,
+      },
+      source,
+      false,
+    );
+  }
+
+  if (shouldTryAi && source !== 'brain_dump') {
     const ai = await parseRhythmWithClaude(trimmed, source, {
       userId: options.userId,
       isPremium: true,
@@ -213,7 +370,12 @@ export async function routeNaturalInput(text, source, options = {}) {
     }
   }
 
-  const fallback = validateAndRepairNaturalInputResult(trimmed, parseRhythmTextRuleBased(trimmed), source);
+  const parsedFallback = parseRhythmTextRuleBased(trimmed);
+  const fallback = validateAndRepairNaturalInputResult(
+    trimmed,
+    source === 'brain_dump' ? mergeBrainDumpTaskFallback(trimmed, parsedFallback) : parsedFallback,
+    source,
+  );
 
   if (source === 'brain_dump' && fallback.input_type === 'too_vague') {
     const taskDrafts = extractTaskDrafts(trimmed);

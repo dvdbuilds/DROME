@@ -123,14 +123,16 @@ function dueDateFromHint(hint) {
 
 export async function analyzeBrainDumpWithClaude(text, options = {}) {
   try {
+    const functionName = 'ai-brain-dump';
     if (__DEV__) {
+      console.log('[brain-dump] invoking function', { functionName });
       console.log('[aiClient] calling ai-brain-dump', {
         premium: options.isPremium === true,
         textLength: String(text ?? '').length,
       });
     }
 
-    const request = supabase.functions.invoke('ai-brain-dump', {
+    const request = supabase.functions.invoke(functionName, {
       body: {
         text,
         user_id: options.userId,
@@ -141,11 +143,18 @@ export async function analyzeBrainDumpWithClaude(text, options = {}) {
     const { data, error } = await Promise.race([request, timeout(AI_TIMEOUT_MS)]);
 
     if (__DEV__) {
+      console.log('[brain-dump] invoke returned', {
+        hasData: Boolean(data),
+        hasError: Boolean(error),
+        errorMessage: error?.message || null,
+      });
       console.log('[aiClient] ai-brain-dump response', {
         hasData: Boolean(data),
         hasError: Boolean(error),
         errorType: data?.error_type ?? data?.reason_type ?? null,
+        inputType: data?.input_type ?? null,
         taskCount: Array.isArray(data?.tasks) ? data.tasks.length : null,
+        rhythmCount: Array.isArray(data?.rhythms) ? data.rhythms.length : 0,
       });
     }
 
@@ -170,12 +179,17 @@ export async function analyzeBrainDumpWithClaude(text, options = {}) {
           .filter((task) => String(task?.title ?? '').trim())
           .map(normalizeBrainDumpTask)
       : [];
+    const rhythms = Array.isArray(data.rhythms)
+      ? data.rhythms.map(normalizeAiRhythm).filter(Boolean)
+      : [];
 
     return {
       ok: true,
+      input_type: data.input_type ?? (tasks.length > 0 || rhythms.length > 0 ? 'mixed' : 'too_vague'),
       canExtractTasks: data.can_extract_tasks === true && tasks.length > 0,
       reason: data.reason ?? null,
       tasks,
+      rhythms,
     };
   } catch (error) {
     if (__DEV__) {

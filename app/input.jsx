@@ -31,6 +31,7 @@ import {
   normalizeTaskDueDate,
   parseTimeInput,
 } from '@/utils/dateTime';
+import { enrichManualTaskInput } from '@/utils/taskInputEnrichment';
 import { createTasksFromDrafts } from '@/utils/taskStore';
 
 const UI = {
@@ -212,7 +213,30 @@ export default function TaskInputScreen() {
       return;
     }
 
-    const scheduleValidation = validateSchedule({ schedule, customDate, preferredTime, dueTime });
+    console.log('[task-input] enrichment start', { textLength: taskTitle.length });
+    const enriched = enrichManualTaskInput(taskTitle);
+    console.log('[task-input] enrichment result', {
+      hasData: Boolean(enriched),
+      preferredTime: enriched?.preferred_time ?? null,
+      category: enriched?.category ?? null,
+      errorType: null,
+    });
+    const effectiveCategory = category === 'focus' && enriched?.category ? enriched.category : category;
+    const effectivePriority = priority;
+    const effectiveDifficulty = priorityMeta.difficulty;
+    const enrichedEstimateOption = ESTIMATES.find((item) => item.minutes === enriched?.estimated_minutes)?.value ?? null;
+    const effectiveEstimate = estimate ?? enrichedEstimateOption;
+    const effectiveEstimatedMinutes =
+      estimateToMinutes(estimate, customEstimate) ?? enriched?.estimated_minutes ?? null;
+    const effectivePreferredTime =
+      preferredTime === 'anytime' && enriched?.preferred_time ? enriched.preferred_time : preferredTime;
+
+    const scheduleValidation = validateSchedule({
+      schedule,
+      customDate,
+      preferredTime: effectivePreferredTime,
+      dueTime,
+    });
     if (!scheduleValidation.ok) {
       setMessage(scheduleValidation.message);
       return;
@@ -224,13 +248,13 @@ export default function TaskInputScreen() {
       {
         id: createDraftId(),
         title: taskTitle,
-        category,
-        priority,
-        difficulty: priorityMeta.difficulty,
-        estimate,
-        estimated_minutes: estimateToMinutes(estimate, customEstimate),
-        preferred_time: preferredTime === 'exact' ? 'anytime' : preferredTime || 'anytime',
-        due_time: preferredTime === 'exact' ? parseTimeInput(dueTime) : null,
+        category: effectiveCategory,
+        priority: effectivePriority,
+        difficulty: effectiveDifficulty,
+        estimate: effectiveEstimate,
+        estimated_minutes: effectiveEstimatedMinutes,
+        preferred_time: effectivePreferredTime === 'exact' ? 'anytime' : effectivePreferredTime || 'anytime',
+        due_time: effectivePreferredTime === 'exact' ? parseTimeInput(dueTime) : null,
         due_date: scheduleValidation.dueDate,
         schedule,
         customDate,

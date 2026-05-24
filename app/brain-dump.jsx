@@ -114,6 +114,287 @@ const TASK_DATE_OPTIONS = [
 
 const WEEKDAY_LABELS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
+const SIMPLE_ACTION_WORDS = new Set([
+  'prepare',
+  'make',
+  'cook',
+  'clean',
+  'wash',
+  'call',
+  'email',
+  'text',
+  'buy',
+  'get',
+  'study',
+  'revise',
+  'read',
+  'write',
+  'finish',
+  'complete',
+  'submit',
+  'send',
+  'go',
+  'workout',
+  'exercise',
+  'journal',
+  'pray',
+  'plan',
+  'design',
+  'build',
+  'edit',
+  'record',
+  'post',
+]);
+const ONE_WORD_TASKS = new Set(['workout', 'exercise', 'journal', 'pray', 'read', 'study']);
+const VAGUE_FALLBACK_PHRASES = new Set([
+  'stuff',
+  'things',
+  'life',
+  'school',
+  'work',
+  'everything',
+  'idk',
+  'help',
+  'productivity',
+]);
+let fallbackSmokeLogged = false;
+
+function extractFallbackRawText(value) {
+  if (typeof value === 'string') return value;
+  if (value && typeof value === 'object') {
+    const extracted = value.text ?? value.originalText ?? value.rawText ?? '';
+    console.warn('[brain-dump-direct-fallback] received object input', {
+      keys: Object.keys(value || {}),
+      extractedTextLength: String(extracted ?? '').length,
+    });
+    return typeof extracted === 'string' ? extracted : '';
+  }
+  return '';
+}
+
+function normalizeFallbackText(value) {
+  const raw = extractFallbackRawText(value);
+  const normalized = raw
+    .replace(/[^\S\r\n]+/g, ' ')
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'")
+    .replace(/[^\w\s'-]/g, '')
+    .trim()
+    .toLowerCase();
+  const words = normalized.split(/\s+/).filter(Boolean);
+  return { raw, normalized, words };
+}
+
+function hasRecurringLanguage(normalized) {
+  return /\b(every|daily|weekly|monthly|yearly|weekdays?|weekends?)\b/.test(normalized);
+}
+
+function fallbackMatchesSimpleAction(words) {
+  if (words.length === 1 && VAGUE_FALLBACK_PHRASES.has(words[0])) return false;
+  if (words.length >= 2 && words.length <= 8 && SIMPLE_ACTION_WORDS.has(words[0])) return true;
+  return words.length === 1 && ONE_WORD_TASKS.has(words[0]);
+}
+
+function fallbackSkipMeta(sourceText) {
+  const { normalized, words } = normalizeFallbackText(sourceText);
+  let reason = 'no_match';
+  if (!normalized) reason = 'empty';
+  else if (hasRecurringLanguage(normalized)) reason = 'recurring_or_complex';
+  else if (words.length > 8) reason = 'long_input';
+  else if (words.length === 1 && VAGUE_FALLBACK_PHRASES.has(words[0])) reason = 'too_vague';
+  return { reason, wordCount: words.length };
+}
+
+function displayFallbackTitle(raw, normalized) {
+  const compactRaw = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  return compactRaw || normalized;
+}
+
+function logFallbackSmoke() {
+  if (!__DEV__ || fallbackSmokeLogged) return;
+  fallbackSmokeLogged = true;
+  console.log('[brain-dump-direct-fallback] smoke prepare dinner', Boolean(createSimpleActionFallbackTask('prepare dinner')));
+  console.log('[brain-dump-direct-fallback] smoke clean room', Boolean(createSimpleActionFallbackTask('clean room')));
+  console.log('[brain-dump-direct-fallback] smoke stuff', Boolean(createSimpleActionFallbackTask('stuff')));
+}
+
+function createSimpleActionFallbackTask(sourceText) {
+  const { raw, normalized, words } = normalizeFallbackText(sourceText);
+  if (__DEV__) {
+    console.log('[brain-dump-direct-fallback] actual fallback source', {
+      inputType: typeof sourceText,
+      extractedTextLength: raw.length,
+      firstWordAfterNormalize: words[0] || null,
+    });
+    console.log('[brain-dump-direct-fallback] normalized', {
+      rawType: typeof sourceText,
+      rawLength: raw.length,
+      normalizedLength: normalized.length,
+      wordCount: words.length,
+      firstWord: words[0] || null,
+    });
+  }
+  if (!normalized || hasRecurringLanguage(normalized) || !fallbackMatchesSimpleAction(words)) return null;
+
+  let category = 'focus';
+  let preferredTime = 'anytime';
+  let estimatedMinutes = null;
+
+  if (/\b(dinner|supper)\b/.test(normalized) || /\b(prepare|make|cook)\b/.test(normalized) && /\bdinner\b/.test(normalized)) {
+    category = 'routine';
+    preferredTime = 'evening';
+    estimatedMinutes = 30;
+  } else if (/\bbreakfast\b/.test(normalized)) {
+    category = 'routine';
+    preferredTime = 'morning';
+    estimatedMinutes = 20;
+  } else if (/\blunch\b/.test(normalized)) {
+    category = 'routine';
+    preferredTime = 'afternoon';
+    estimatedMinutes = 20;
+  } else if (/\b(clean|wash)\b/.test(normalized)) {
+    category = 'routine';
+    preferredTime = 'anytime';
+    estimatedMinutes = 20;
+  } else if (/\b(buy|get|market)\b/.test(normalized)) {
+    category = 'routine';
+    preferredTime = /\bmarket\b/.test(normalized) ? 'afternoon' : 'anytime';
+    estimatedMinutes = 20;
+  } else if (/\b(call|email|text)\b/.test(normalized)) {
+    category = 'personal';
+    preferredTime = 'anytime';
+    estimatedMinutes = 10;
+  } else if (/\b(study|revise|read)\b/.test(normalized)) {
+    category = 'learning';
+    preferredTime = 'evening';
+    estimatedMinutes = 30;
+  } else if (/\b(workout|gym|exercise)\b/.test(normalized)) {
+    category = 'health';
+    preferredTime = 'morning';
+    estimatedMinutes = 30;
+  }
+
+  return {
+    id: `fallback-${Date.now()}`,
+    selected: true,
+    title: displayFallbackTitle(raw, normalized),
+    category,
+    importance: 'a_lot',
+    difficulty: '3',
+    estimated_minutes: estimatedMinutes,
+    preferred_time: preferredTime,
+    due_date: null,
+    due_time: null,
+    source: 'brain_dump_fallback',
+  };
+}
+
+function normalizeBrainDumpRouteResult(routeResult = {}, sourceText = '') {
+  const sourceTasks =
+    routeResult?.tasks ??
+    routeResult?.data?.tasks ??
+    routeResult?.taskDrafts ??
+    routeResult?.drafts?.tasks ??
+    routeResult?.fallback?.tasks ??
+    [];
+  const sourceRhythms =
+    routeResult?.rhythms ??
+    routeResult?.data?.rhythms ??
+    routeResult?.rhythmDrafts ??
+    routeResult?.drafts?.rhythms ??
+    routeResult?.fallback?.rhythms ??
+    [];
+  let tasks = Array.isArray(sourceTasks) ? sourceTasks : [];
+  let rhythms = Array.isArray(sourceRhythms) ? sourceRhythms : [];
+  const inputType = routeResult?.input_type ?? routeResult?.inputType ?? routeResult?.data?.input_type ?? null;
+  let usedFallback = false;
+
+  if (tasks.length === 0 && rhythms.length === 0) {
+    console.log('[brain-dump] ai returned empty', {
+      inputType,
+      taskCount: 0,
+      rhythmCount: 0,
+    });
+    console.log('[brain-dump] fallback input shape', {
+      type: typeof sourceText,
+      hasText: Boolean(String(sourceText ?? '').trim()),
+      textLength: String(sourceText ?? '').trim().length,
+    });
+    console.log('[brain-dump] local fallback attempted', { attempted: true });
+    logFallbackSmoke();
+    const fallbackTask = createSimpleActionFallbackTask(sourceText);
+    console.log('[brain-dump-direct-fallback] checked', {
+      matched: Boolean(fallbackTask),
+      reason: fallbackTask ? 'simple_action_phrase' : 'no_match',
+    });
+    const fallbackTasks = fallbackTask ? [fallbackTask] : [];
+    tasks = fallbackTasks;
+    usedFallback = fallbackTasks.length > 0;
+    console.log('[brain-dump] local fallback result', {
+      taskCount: fallbackTasks.length,
+      rhythmCount: 0,
+    });
+    console.log('[brain-dump-direct-fallback] applied', {
+      taskCount: tasks.length,
+      usedFallback,
+    });
+    if (fallbackTasks.length > 0) {
+      console.log('[brain-dump] fallback task created', { reason: 'simple_action_phrase' });
+      console.log('[brain-dump] fallback used simple phrase only', {
+        taskCount: fallbackTasks.length,
+      });
+    } else {
+      const skipMeta = fallbackSkipMeta(sourceText);
+      console.log('[brain-dump] fallback skipped long input', {
+        reason: skipMeta.reason,
+        wordCount: skipMeta.wordCount,
+      });
+    }
+  }
+
+  const normalizedInputType =
+    tasks.length > 0 || rhythms.length > 0
+      ? rhythms.length > 0 && tasks.length > 0
+        ? 'mixed'
+        : rhythms.length > 0
+          ? 'recurring_rhythm'
+          : tasks.length > 1
+            ? 'multi_item_dump'
+            : 'one_time_task'
+      : inputType ?? 'too_vague';
+
+  const normalized = {
+    ...routeResult,
+    input_type: normalizedInputType,
+    tasks,
+    rhythms,
+    usedFallback,
+  };
+
+  console.log('[brain-dump] normalized result', {
+    taskCount: tasks.length,
+    rhythmCount: rhythms.length,
+    inputType: normalizedInputType,
+    usedFallback,
+  });
+  return normalized;
+}
+
+function extractBrainDumpInputText(inputOverride, currentText) {
+  if (typeof inputOverride === 'string') return inputOverride.trim();
+  if (inputOverride == null) return String(currentText ?? '').trim();
+  const input = inputOverride;
+  if (input && typeof input === 'object') {
+    const extracted = input.text ?? input.originalText ?? input.rawText ?? '';
+    console.warn('[brain-dump] received object input', {
+      keys: Object.keys(input || {}),
+      extractedTextLength: String(extracted ?? '').length,
+    });
+    return typeof extracted === 'string' && extracted.trim() ? extracted.trim() : String(currentText ?? '').trim();
+  }
+  return String(currentText ?? '').trim();
+}
+
 function labelCase(value) {
   const text = String(value ?? '').replace(/_/g, ' ').trim();
   return text ? text.charAt(0).toUpperCase() + text.slice(1) : '';
@@ -994,8 +1275,21 @@ export default function BrainDumpScreen() {
   }
 
   async function processDump(inputOverride = null, options = {}) {
-    const sourceText = String(inputOverride ?? dumpText).trim();
-    if (!sourceText || isProcessing) return;
+    const sourceText = extractBrainDumpInputText(inputOverride, dumpText);
+    console.log('[brain-dump-input] process read', {
+      stateTextLength: dumpText?.length || 0,
+      trimmedLength: sourceText?.length || 0,
+      hasText: sourceText.length > 0,
+    });
+    console.log('[brain-dump] process tapped', { textLength: sourceText.length, hasText: Boolean(sourceText) });
+    if (!sourceText) {
+      setMessage('Add a little text first.');
+      return;
+    }
+    if (isProcessing) {
+      console.log('[brain-dump] process blocked', { reason: 'already_processing' });
+      return;
+    }
 
     setIsProcessing(true);
     setMessage('Reading your dump...');
@@ -1003,6 +1297,13 @@ export default function BrainDumpScreen() {
     try {
       const premium = await isPremium(user?.id);
       const network = await NetInfo.fetch().catch(() => ({ isConnected: false }));
+      const useAI = Boolean(premium && network.isConnected);
+      console.log('[brain-dump] starting route');
+      console.log('[brain-dump] selected parser', {
+        parserName: useAI ? 'ai-brain-dump' : 'rules',
+        useAI,
+        premium,
+      });
 
       if (premium && network.isConnected) {
         if (__DEV__) {
@@ -1014,13 +1315,21 @@ export default function BrainDumpScreen() {
         }
       }
 
-      const routed = await routeNaturalInput(sourceText, 'brain_dump', {
+      const routeResult = await routeNaturalInput(sourceText, 'brain_dump', {
         userId: user?.id,
         isPremium: premium,
         isOnline: Boolean(network.isConnected),
       });
+      const routed = normalizeBrainDumpRouteResult(routeResult, sourceText);
       const tasks = Array.isArray(routed.tasks) ? routed.tasks : [];
       const rhythms = Array.isArray(routed.rhythms) ? routed.rhythms : [];
+      console.log('[brain-dump] parser returned', {
+        hasData: Boolean(routed),
+        hasError: false,
+        taskCount: tasks.length,
+        rhythmCount: rhythms.length,
+        errorType: routed?.error_type ?? null,
+      });
 
       if (__DEV__) {
         console.log('[brain-dump] route result', {
@@ -1030,8 +1339,26 @@ export default function BrainDumpScreen() {
           rhythmCount: rhythms.length,
         });
       }
+      console.log('[brain-dump-debug] FINAL before review', {
+        taskCount: tasks.length,
+        rhythmCount: rhythms.length,
+        usedFallback: routed.usedFallback === true,
+        inputType: routed.input_type,
+      });
+      if (
+        __DEV__ &&
+        tasks.length === 0 &&
+        rhythms.length === 0 &&
+        String(sourceText).trim().toLowerCase() === 'prepare dinner'
+      ) {
+        console.warn('[brain-dump-debug] BUG prepare-dinner fallback failed before review');
+      }
 
       const reviewed = await annotateExistingDrafts(tasks, rhythms);
+      console.log('[brain-dump] mapped drafts', {
+        taskDraftCount: reviewed.tasks.length,
+        rhythmDraftCount: reviewed.rhythms.length,
+      });
       setDrafts(reviewed.tasks);
       setRhythmDrafts(reviewed.rhythms);
       setDraftSource('brain_dump');
@@ -1533,7 +1860,10 @@ export default function BrainDumpScreen() {
           <TextInput
             ref={inputRef}
             value={dumpText}
-            onChangeText={(value) => setDumpText(value.slice(0, MAX_DUMP_LENGTH))}
+            onChangeText={(value) => {
+              console.log('[brain-dump-input] changed', { textLength: value?.length || 0 });
+              setDumpText(value.slice(0, MAX_DUMP_LENGTH));
+            }}
             placeholder="Type tasks, reminders, worries, ideas - no need to organize it."
             placeholderTextColor="rgba(244, 247, 255, 0.36)"
             multiline
@@ -2181,7 +2511,7 @@ export default function BrainDumpScreen() {
             stylesThemed.primary,
             (mode === 'review' ? !canSave : !canProcess) && stylesThemed.primaryDisabled,
           ]}
-          onPress={mode === 'review' ? saveAcceptedItems : processDump}
+          onPress={mode === 'review' ? saveAcceptedItems : () => processDump()}
           disabled={mode === 'review' ? !canSave : !canProcess}>
           {isProcessing || isSaving ? (
             <View style={stylesThemed.primaryContent}>

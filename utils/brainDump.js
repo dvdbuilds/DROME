@@ -1,22 +1,39 @@
 const ACTION_PATTERNS = [
   'apply',
+  'build',
   'buy',
   'call',
   'clean',
+  'cook',
+  'complete',
+  'design',
+  'edit',
   'email',
+  'exercise',
   'finish',
+  'get',
+  'go',
+  'journal',
+  'make',
   'message',
   'pay',
   'pick up',
+  'plan',
+  'post',
+  'pray',
   'prepare',
   'read',
+  'record',
   'reply',
   'research',
+  'revise',
   'review',
   'send',
   'study',
   'submit',
   'text',
+  'wash',
+  'workout',
   'write',
 ];
 
@@ -73,7 +90,7 @@ export function parseBrainDump(text) {
   return String(text ?? '')
     .replace(/[•◦▪▫‣⁃]/g, '\n')
     .replace(/\r/g, '\n')
-    .split(/\n|;|,(?=\s*(?:i\s|remind|don'?t|call|email|apply|study|buy|finish|write|read|review|send|text|reply|pay|clean|prepare|research|submit|pick))/i)
+    .split(/\n|;|,(?=\s*(?:i\s|remind|don'?t|call|email|apply|study|buy|finish|write|read|review|send|text|reply|pay|clean|prepare|make|cook|wash|get|go|workout|exercise|journal|pray|plan|design|build|edit|record|post|revise|research|submit|pick))/i)
     .map((part) => part.trim())
     .filter(Boolean);
 }
@@ -97,7 +114,7 @@ export function inferCategory(title) {
   if (/\b(study|read|review|chapter|learn|research|revise)\b/.test(normalized)) {
     return 'learning';
   }
-  if (/\b(buy|pick up|get|collect|drop off|soap|grocer|store)\b/.test(normalized)) {
+  if (/\b(buy|pick up|get|collect|drop off|soap|grocer|store|market|clean|wash|dinner|breakfast|lunch)\b/.test(normalized)) {
     return 'routine';
   }
   if (/\b(workout|gym|run|walk|exercise|doctor|sleep|meal)\b/.test(normalized)) {
@@ -119,9 +136,9 @@ export function inferImportance(title) {
 
 export function inferEstimatedMinutes(title) {
   const normalized = normalize(title);
-  if (/\b(call|text|reply|email|buy|pay|send)\b/.test(normalized)) return 15;
-  if (/\b(study|read|review|research|prepare|clean|workout)\b/.test(normalized)) return 30;
-  if (/\b(apply|application|essay|report|project|finish|write)\b/.test(normalized)) return 60;
+  if (/\b(call|text|reply|email|buy|pay|send|pray|journal|post)\b/.test(normalized)) return 15;
+  if (/\b(study|read|review|revise|research|prepare|make|cook|clean|wash|workout|exercise|go)\b/.test(normalized)) return 30;
+  if (/\b(apply|application|essay|report|project|finish|complete|write|design|build|edit|record)\b/.test(normalized)) return 60;
   return null;
 }
 
@@ -147,8 +164,9 @@ export function inferTiming(title) {
   }
 
   if (/\b(morning|am)\b/.test(normalized)) timing.preferred_time = 'morning';
-  if (/\b(afternoon)\b/.test(normalized)) timing.preferred_time = 'afternoon';
-  if (/\b(evening|tonight)\b/.test(normalized)) timing.preferred_time = 'evening';
+  if (/\b(afternoon|lunch|market)\b/.test(normalized)) timing.preferred_time = 'afternoon';
+  if (/\b(breakfast)\b/.test(normalized)) timing.preferred_time = 'morning';
+  if (/\b(evening|tonight|dinner|supper)\b/.test(normalized)) timing.preferred_time = 'evening';
   if (/\b(night|late)\b/.test(normalized)) timing.preferred_time = 'night';
 
   return timing;
@@ -168,7 +186,7 @@ export function extractTaskDrafts(text) {
   const seen = new Set();
   return parseBrainDump(text)
     .flatMap((part) => {
-      const andSplit = part.split(/\s+(?:and|&)\s+(?=(?:call|email|apply|study|buy|finish|write|read|review|send|text|reply|pay|clean|prepare|research|submit|pick)\b)/i);
+      const andSplit = part.split(/\s+(?:and|&)\s+(?=(?:call|email|apply|study|buy|finish|write|read|review|send|text|reply|pay|clean|prepare|make|cook|wash|get|go|workout|exercise|journal|pray|plan|design|build|edit|record|post|revise|research|submit|pick)\b)/i);
       return andSplit.map((item) => item.trim()).filter(Boolean);
     })
     .filter(isActionable)

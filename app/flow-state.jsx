@@ -62,6 +62,11 @@ const TIMER_OPTIONS = [
 
 function formatElapsed(startedAt, now) {
   const seconds = Math.max(0, Math.floor((now - new Date(startedAt).getTime()) / 1000));
+  return formatClockSeconds(seconds);
+}
+
+function formatClockSeconds(secondsValue) {
+  const seconds = Math.max(0, Math.floor(Number(secondsValue ?? 0)));
   const minutes = Math.floor(seconds / 60);
   const hours = Math.floor(minutes / 60);
   const mm = String(minutes % 60).padStart(2, '0');
@@ -103,6 +108,145 @@ function timerSummary({ flowBlockMinutes, breakMinutes, rounds }) {
 
 function timerLabel(mode) {
   return TIMER_OPTIONS.find((option) => option.mode === mode)?.label ?? 'Open-ended';
+}
+
+function isTimedFlow(flow) {
+  return flow?.timer_mode && flow.timer_mode !== 'open_ended' && Number(flow.flow_block_minutes) > 0 && Number(flow.rounds) > 0;
+}
+
+function phaseDurationMinutes(flow, phase) {
+  if (phase === 'break') return Number(flow?.break_minutes ?? 0);
+  if (phase === 'flow') return Number(flow?.flow_block_minutes ?? 0);
+  return 0;
+}
+
+function phaseElapsedSeconds(flow, now) {
+  const started = new Date(flow?.phase_started_at ?? flow?.started_at).getTime();
+  if (!Number.isFinite(started)) return 0;
+  return Math.max(0, Math.floor((now - started) / 1000));
+}
+
+function remainingSeconds(flow, now) {
+  const duration = phaseDurationMinutes(flow, flow?.current_phase) * 60;
+  if (!duration) return 0;
+  return Math.max(0, duration - phaseElapsedSeconds(flow, now));
+}
+
+function phaseTitle(flow) {
+  if (!isTimedFlow(flow)) return 'Open-ended';
+  const round = Number(flow.current_round ?? 1);
+  const rounds = Number(flow.rounds ?? 1);
+  if (flow.current_phase === 'break') return `Break ${round} of ${Math.max(rounds - 1, 1)}`;
+  if (flow.current_phase === 'complete') return 'Flow State complete.';
+  return `Flow ${round} of ${rounds}`;
+}
+
+function transitionTimedFlow(flow, now) {
+  if (!isTimedFlow(flow) || flow.current_phase === 'complete') return flow;
+
+  let next = { ...flow };
+  let guard = 0;
+
+  while (guard < 20) {
+    guard += 1;
+    const phase = next.current_phase ?? 'flow';
+    const durationMinutes = phaseDurationMinutes(next, phase);
+    if (!durationMinutes) {
+      if (phase === 'break') {
+        next = {
+          ...next,
+          current_phase: 'flow',
+          current_round: Math.min(Number(next.current_round ?? 1) + 1, Number(next.rounds ?? 1)),
+          phase_started_at: new Date(now).toISOString(),
+        };
+        continue;
+      }
+      return next;
+    }
+
+    const phaseStartMs = new Date(next.phase_started_at ?? next.started_at).getTime();
+    if (!Number.isFinite(phaseStartMs)) return next;
+    const phaseEndMs = phaseStartMs + durationMinutes * 60000;
+    if (now < phaseEndMs) return next;
+
+    const round = Number(next.current_round ?? 1);
+    const rounds = Number(next.rounds ?? 1);
+    const breakMinutes = Number(next.break_minutes ?? 0);
+    const from = phase;
+    let to = phase;
+
+    if (phase === 'flow') {
+      const completedRounds = Math.max(Number(next.completed_rounds ?? 0), round);
+      if (round >= rounds) {
+        to = 'complete';
+        next = {
+          ...next,
+          current_phase: 'complete',
+          completed_rounds: completedRounds,
+          actual_flow_minutes: Number(next.actual_flow_minutes ?? 0) + durationMinutes,
+          phase_started_at: new Date(phaseEndMs).toISOString(),
+        };
+      } else if (breakMinutes > 0) {
+        to = 'break';
+        next = {
+          ...next,
+          current_phase: 'break',
+          completed_rounds: completedRounds,
+          actual_flow_minutes: Number(next.actual_flow_minutes ?? 0) + durationMinutes,
+          phase_started_at: new Date(phaseEndMs).toISOString(),
+        };
+      } else {
+        to = 'flow';
+        next = {
+          ...next,
+          current_phase: 'flow',
+          current_round: round + 1,
+          completed_rounds: completedRounds,
+          actual_flow_minutes: Number(next.actual_flow_minutes ?? 0) + durationMinutes,
+          phase_started_at: new Date(phaseEndMs).toISOString(),
+        };
+      }
+    } else if (phase === 'break') {
+      to = 'flow';
+      next = {
+        ...next,
+        current_phase: 'flow',
+        current_round: Math.min(round + 1, rounds),
+        actual_break_minutes: Number(next.actual_break_minutes ?? 0) + durationMinutes,
+        phase_started_at: new Date(phaseEndMs).toISOString(),
+      };
+    }
+
+    if (__DEV__) {
+      console.log('[flow-state-timer] phase changed', {
+        from,
+        to,
+        round: next.current_round,
+      });
+      if (to === 'complete') console.log('[flow-state-timer] completed');
+    }
+    if (next.current_phase === 'complete') return next;
+  }
+
+  return next;
+}
+
+function completionSummary(flow) {
+  const rounds = Number(flow?.completed_rounds ?? flow?.rounds ?? 0);
+  return `You finished ${rounds} flow ${rounds === 1 ? 'block' : 'blocks'}.`;
+}
+
+function endMetrics(flow, now) {
+  const phase = flow?.current_phase ?? 'flow';
+  const partialMinutes = Math.floor(phaseElapsedSeconds(flow, now) / 60);
+  return {
+    currentRound: flow?.current_round ?? 1,
+    currentPhase: phase,
+    completedRounds: flow?.completed_rounds ?? 0,
+    actualFlowMinutes: Number(flow?.actual_flow_minutes ?? 0) + (phase === 'flow' ? partialMinutes : 0),
+    actualBreakMinutes: Number(flow?.actual_break_minutes ?? 0) + (phase === 'break' ? partialMinutes : 0),
+    phaseStartedAt: flow?.phase_started_at ?? flow?.started_at ?? null,
+  };
 }
 
 function getTaskId(task) {
@@ -151,6 +295,7 @@ export default function FlowStateScreen() {
   const [isStarting, setIsStarting] = useState(false);
   const [isEnding, setIsEnding] = useState(false);
   const [confirmExitOpen, setConfirmExitOpen] = useState(false);
+  const [phaseMessage, setPhaseMessage] = useState(null);
   const [timerMode, setTimerMode] = useState('open_ended');
   const [customFlowBlockMinutes, setCustomFlowBlockMinutes] = useState(45);
   const [customBreakMinutes, setCustomBreakMinutes] = useState(10);
@@ -190,6 +335,32 @@ export default function FlowStateScreen() {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!isTimedFlow(activeFlow) || activeFlow?.ended_at || endedSummary) return;
+    if (__DEV__) {
+      console.log('[flow-state-timer] tick recalculated', {
+        phase: activeFlow.current_phase ?? 'flow',
+        round: activeFlow.current_round ?? 1,
+      });
+    }
+
+    const next = transitionTimedFlow(activeFlow, now);
+    if (
+      next.current_phase !== activeFlow.current_phase ||
+      next.current_round !== activeFlow.current_round ||
+      next.phase_started_at !== activeFlow.phase_started_at
+    ) {
+      setActiveFlow(next);
+      if (next.current_phase === 'break') {
+        setPhaseMessage({ title: 'Break time.', copy: 'Step away for a moment.' });
+      } else if (next.current_phase === 'flow' && activeFlow.current_phase === 'break') {
+        setPhaseMessage({ title: 'Next flow block.', copy: 'Come back to one thing.' });
+      } else if (next.current_phase === 'complete') {
+        setPhaseMessage(null);
+      }
+    }
+  }, [activeFlow, endedSummary, now]);
 
   const selectedTask = useMemo(
     () => activeTasks.find((task) => task.id === selectedTaskId) ?? null,
@@ -256,16 +427,22 @@ export default function FlowStateScreen() {
     }
   }
 
-  async function endCurrentFlow() {
+  async function endCurrentFlow(reason = 'manual') {
+    console.log('[flow-state] end pressed', { reason });
     console.log('[flow-state] end button pressed id', activeFlow?.id ?? null);
     if (!activeFlow?.id || isEnding) return;
     setIsEnding(true);
     try {
-      const ended = await endFlowState(activeFlow.id);
+      const metrics = endMetrics(activeFlow, now);
+      const ended = await endFlowState(activeFlow.id, {
+        ...metrics,
+        endedReason: reason,
+      });
       if (!ended?.id) {
         setMessage('Flow State could not end right now.');
         return;
       }
+      console.log('[flow-state] end success');
       setActiveFlow(ended);
       setEndedSummary(ended);
       setConfirmExitOpen(false);
@@ -274,12 +451,35 @@ export default function FlowStateScreen() {
     }
   }
 
+  function skipBreak() {
+    if (!activeFlow || activeFlow.current_phase !== 'break') return;
+    console.log('[flow-state-timer] skip break');
+    setPhaseMessage({ title: 'Next flow block.', copy: 'Come back to one thing.' });
+    setActiveFlow({
+      ...activeFlow,
+      current_phase: 'flow',
+      current_round: Math.min(Number(activeFlow.current_round ?? 1) + 1, Number(activeFlow.rounds ?? 1)),
+      actual_break_minutes: Number(activeFlow.actual_break_minutes ?? 0) + Math.floor(phaseElapsedSeconds(activeFlow, now) / 60),
+      phase_started_at: new Date().toISOString(),
+    });
+  }
+
+  async function startAnother() {
+    await endCurrentFlow(activeFlow?.current_phase === 'complete' ? 'completed' : 'manual');
+    setEndedSummary(null);
+    setActiveFlow(null);
+    setPhaseMessage(null);
+  }
+
   if (endedSummary) {
+    const completed = endedSummary.ended_reason === 'completed';
     return (
       <View style={[styles.root, { paddingTop: insets.top + 28, paddingBottom: insets.bottom + 24 }]}>
         <Text style={styles.kicker}>Flow State</Text>
-        <Text style={styles.title}>Flow State ended</Text>
-        <Text style={styles.subtitle}>You stayed with this for {durationCopy(endedSummary.duration_minutes)}.</Text>
+        <Text style={styles.title}>{completed ? 'Flow State complete.' : 'Flow State ended'}</Text>
+        <Text style={styles.subtitle}>
+          {completed ? completionSummary(endedSummary) : `You stayed with this for ${durationCopy(endedSummary.duration_minutes)}.`}
+        </Text>
         <Pressable style={styles.primaryButton} onPress={() => router.replace('/(app)')}>
           <Text style={styles.primaryText}>Back to DROME</Text>
         </Pressable>
@@ -294,13 +494,31 @@ export default function FlowStateScreen() {
       breakMinutes: activeFlow.break_minutes,
       rounds: activeFlow.rounds,
     });
+    const timed = isTimedFlow(activeFlow);
+    const complete = activeFlow.current_phase === 'complete';
+    const countdown = remainingSeconds(activeFlow, now);
     return (
       <View style={[styles.root, { paddingTop: insets.top + 28, paddingBottom: insets.bottom + 24 }]}>
         <Text style={styles.kicker}>Flow State</Text>
-        <Text style={styles.title}>{"You're locked in."}</Text>
+        <Text style={styles.title}>{complete ? 'Flow State complete.' : "You're locked in."}</Text>
         <Text style={styles.focusLabel}>{label}</Text>
-        <Text style={styles.timer}>{formatElapsed(activeFlow.started_at, now)}</Text>
-        <Text style={styles.subtitle}>Stay with one thing.</Text>
+        <Text style={styles.phaseTitle}>{phaseTitle(activeFlow)}</Text>
+        <Text style={styles.timer}>
+          {timed && !complete ? formatClockSeconds(countdown) : formatElapsed(activeFlow.started_at, now)}
+        </Text>
+        {timed && !complete ? (
+          <Text style={styles.elapsedText}>Elapsed {formatElapsed(activeFlow.started_at, now)}</Text>
+        ) : null}
+        <Text style={styles.subtitle}>
+          {complete ? 'You finished your planned lock-in.' : 'Stay with one thing.'}
+        </Text>
+
+        {phaseMessage && !complete ? (
+          <View style={styles.phaseMessage}>
+            <Text style={styles.phaseMessageTitle}>{phaseMessage.title}</Text>
+            <Text style={styles.phaseMessageCopy}>{phaseMessage.copy}</Text>
+          </View>
+        ) : null}
 
         <View style={styles.soundPanel}>
           <Text style={styles.panelLabel}>Timer</Text>
@@ -316,9 +534,27 @@ export default function FlowStateScreen() {
 
         {/* TODO: Add task completion here after Flow State can call the existing task completion path without widening sync risk. */}
         <View style={styles.bottomActions}>
-          <Pressable style={styles.primaryButton} onPress={endCurrentFlow} disabled={isEnding}>
-            <Text style={styles.primaryText}>End Flow State</Text>
-          </Pressable>
+          {complete ? (
+            <>
+              <Pressable style={styles.primaryButton} onPress={() => endCurrentFlow('completed')} disabled={isEnding}>
+                <Text style={styles.primaryText}>{isEnding ? 'Ending...' : 'Done'}</Text>
+              </Pressable>
+              <Pressable style={[styles.secondaryButton, styles.fullWidthButton]} onPress={startAnother} disabled={isEnding}>
+                <Text style={styles.secondaryText}>Start another</Text>
+              </Pressable>
+            </>
+          ) : (
+            <>
+              {activeFlow.current_phase === 'break' ? (
+                <Pressable style={[styles.secondaryButton, styles.fullWidthButton]} onPress={skipBreak} disabled={isEnding}>
+                  <Text style={styles.secondaryText}>Skip break</Text>
+                </Pressable>
+              ) : null}
+              <Pressable style={styles.primaryButton} onPress={() => endCurrentFlow('manual')} disabled={isEnding}>
+                <Text style={styles.primaryText}>{isEnding ? 'Ending...' : 'End Flow State'}</Text>
+              </Pressable>
+            </>
+          )}
         </View>
 
         <Modal visible={confirmExitOpen} transparent animationType="fade" onRequestClose={() => setConfirmExitOpen(false)}>
@@ -330,7 +566,7 @@ export default function FlowStateScreen() {
                 <Pressable style={styles.secondaryButton} onPress={() => setConfirmExitOpen(false)}>
                   <Text style={styles.secondaryText}>Stay</Text>
                 </Pressable>
-                <Pressable style={styles.confirmPrimary} onPress={endCurrentFlow} disabled={isEnding}>
+                <Pressable style={styles.confirmPrimary} onPress={() => endCurrentFlow('back')} disabled={isEnding}>
                   <Text style={styles.primaryText}>End Flow State</Text>
                 </Pressable>
               </View>
@@ -520,6 +756,37 @@ const styles = StyleSheet.create({
     fontWeight: '300',
     letterSpacing: 1,
     marginBottom: 10,
+  },
+  phaseTitle: {
+    color: UI.blue,
+    fontSize: 15,
+    fontWeight: '700',
+    marginBottom: 12,
+  },
+  elapsedText: {
+    color: UI.faint,
+    fontSize: 12,
+    marginTop: -4,
+    marginBottom: 12,
+  },
+  phaseMessage: {
+    padding: 14,
+    borderRadius: 16,
+    backgroundColor: 'rgba(134, 183, 255, 0.09)',
+    borderWidth: 1,
+    borderColor: 'rgba(134, 183, 255, 0.24)',
+    marginTop: -10,
+    marginBottom: 18,
+  },
+  phaseMessageTitle: {
+    color: UI.text,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  phaseMessageCopy: {
+    color: UI.muted,
+    fontSize: 12,
+    marginTop: 4,
   },
   modeRow: {
     flexDirection: 'row',
@@ -763,6 +1030,11 @@ const styles = StyleSheet.create({
   },
   bottomActions: {
     marginTop: 'auto',
+    gap: 10,
+  },
+  fullWidthButton: {
+    flex: 0,
+    width: '100%',
   },
   modalOverlay: {
     flex: 1,

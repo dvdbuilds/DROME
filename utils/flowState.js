@@ -81,6 +81,10 @@ function normalizeTimerMode(value) {
     : 'open_ended';
 }
 
+function normalizePhase(value) {
+  return ['flow', 'break', 'complete'].includes(String(value)) ? String(value) : 'flow';
+}
+
 function nullablePositiveInteger(value) {
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
@@ -95,6 +99,7 @@ function normalizeRecord(record = {}) {
   const now = new Date().toISOString();
   const id = UUID_PATTERN.test(String(record.id ?? '')) ? record.id : createUuid();
   const timerMode = normalizeTimerMode(record.timer_mode ?? record.timerMode);
+  const currentPhase = normalizePhase(record.current_phase ?? record.currentPhase);
   return {
     id,
     user_id: record.user_id,
@@ -119,6 +124,13 @@ function normalizeRecord(record = {}) {
     planned_total_minutes: timerMode === 'open_ended'
       ? null
       : nullablePositiveInteger(record.planned_total_minutes ?? record.plannedTotalMinutes),
+    current_round: nullablePositiveInteger(record.current_round ?? record.currentRound) ?? 1,
+    current_phase: currentPhase,
+    actual_flow_minutes: nullableNonNegativeInteger(record.actual_flow_minutes ?? record.actualFlowMinutes) ?? 0,
+    actual_break_minutes: nullableNonNegativeInteger(record.actual_break_minutes ?? record.actualBreakMinutes) ?? 0,
+    completed_rounds: nullableNonNegativeInteger(record.completed_rounds ?? record.completedRounds) ?? 0,
+    phase_started_at: record.phase_started_at ?? record.phaseStartedAt ?? record.started_at ?? now,
+    ended_reason: record.ended_reason ?? record.endedReason ?? null,
     source: record.source ?? 'solo',
     created_at: record.created_at ?? now,
     updated_at: record.updated_at ?? now,
@@ -141,10 +153,31 @@ function remoteStartPayload(record) {
     break_minutes: record.break_minutes,
     rounds: record.rounds,
     planned_total_minutes: record.planned_total_minutes,
+    current_round: record.current_round,
+    current_phase: record.current_phase,
+    actual_flow_minutes: record.actual_flow_minutes,
+    actual_break_minutes: record.actual_break_minutes,
+    completed_rounds: record.completed_rounds,
+    phase_started_at: record.phase_started_at,
+    ended_reason: null,
     source: record.source,
     created_at: record.created_at,
     updated_at: record.updated_at,
   };
+}
+
+function stripPhaseRuntimeFields(payload) {
+  const {
+    current_round,
+    current_phase,
+    actual_flow_minutes,
+    actual_break_minutes,
+    completed_rounds,
+    phase_started_at,
+    ended_reason,
+    ...rest
+  } = payload;
+  return rest;
 }
 
 async function saveRecent(record) {
@@ -171,6 +204,9 @@ export function createFlowStateRecord({
   breakMinutes = null,
   rounds = null,
   plannedTotalMinutes = null,
+  currentRound = 1,
+  currentPhase = 'flow',
+  phaseStartedAt = null,
 } = {}) {
   const id = createUuid();
   const now = new Date().toISOString();
@@ -190,6 +226,13 @@ export function createFlowStateRecord({
     break_minutes: breakMinutes,
     rounds,
     planned_total_minutes: plannedTotalMinutes,
+    current_round: currentRound,
+    current_phase: currentPhase,
+    actual_flow_minutes: 0,
+    actual_break_minutes: 0,
+    completed_rounds: 0,
+    phase_started_at: phaseStartedAt ?? now,
+    ended_reason: null,
     source: 'solo',
     created_at: now,
     updated_at: now,
@@ -214,6 +257,18 @@ export async function syncFlowStateStart(record) {
     .select('id')
     .single();
   if (error) {
+    if (error.code === '42703') {
+      const fallback = stripPhaseRuntimeFields(remoteStartPayload(record));
+      const retry = await supabase
+        .from('flow_states')
+        .upsert(fallback, { onConflict: 'id' })
+        .select('id')
+        .single();
+      if (!retry.error) {
+        if (__DEV__) console.log('[flow-state] start upsert success id', retry.data?.id);
+        return { ok: true, data: retry.data };
+      }
+    }
     if (__DEV__) console.warn('[flow-state] start upsert error code/message', { code: error.code, message: error.message });
     return { ok: false, error };
   }
@@ -228,6 +283,13 @@ export async function syncFlowStateEnd(record) {
     ended_at: record.ended_at,
     duration_minutes: record.duration_minutes,
     completed_task: record.completed_task,
+    current_round: record.current_round,
+    current_phase: record.current_phase,
+    actual_flow_minutes: record.actual_flow_minutes,
+    actual_break_minutes: record.actual_break_minutes,
+    completed_rounds: record.completed_rounds,
+    phase_started_at: record.phase_started_at,
+    ended_reason: record.ended_reason,
     updated_at: record.updated_at,
   };
   const { data, error } = await supabase
@@ -235,10 +297,24 @@ export async function syncFlowStateEnd(record) {
     .update(updatePayload)
     .eq('id', record.id)
     .eq('user_id', record.user_id)
-    .select('id, ended_at, duration_minutes')
+    .select('id, ended_at, duration_minutes, ended_reason')
     .single();
 
   if (error) {
+    if (error.code === '42703') {
+      const fallbackPayload = stripPhaseRuntimeFields(updatePayload);
+      const retry = await supabase
+        .from('flow_states')
+        .update(fallbackPayload)
+        .eq('id', record.id)
+        .eq('user_id', record.user_id)
+        .select('id, ended_at, duration_minutes')
+        .single();
+      if (!retry.error) {
+        console.log('[flow-state] remote update success id', retry.data?.id);
+        return { ok: true, data: retry.data };
+      }
+    }
     console.warn('[flow-state] remote update error', { code: error?.code, message: error?.message });
     return { ok: false, error };
   }
@@ -285,6 +361,8 @@ export async function startFlowState({
       breakMinutes,
       rounds,
       plannedTotalMinutes,
+      currentRound: 1,
+      currentPhase: 'flow',
     });
     if (__DEV__) console.log('[flow-state] generated id', record.id);
     await writeJson(ACTIVE_FLOW_STATE_KEY, record);
@@ -341,6 +419,13 @@ export async function endFlowState(flowStateId, options = {}) {
       ended_at: endedAt,
       duration_minutes: active?.started_at ? minutesBetween(active.started_at, endedAt) : options.durationMinutes ?? null,
       completed_task: options.completedTask === true || active?.completed_task === true,
+      current_round: nullablePositiveInteger(options.currentRound) ?? active?.current_round ?? 1,
+      current_phase: normalizePhase(options.currentPhase ?? active?.current_phase ?? 'flow'),
+      actual_flow_minutes: nullableNonNegativeInteger(options.actualFlowMinutes) ?? active?.actual_flow_minutes ?? 0,
+      actual_break_minutes: nullableNonNegativeInteger(options.actualBreakMinutes) ?? active?.actual_break_minutes ?? 0,
+      completed_rounds: nullableNonNegativeInteger(options.completedRounds) ?? active?.completed_rounds ?? 0,
+      phase_started_at: options.phaseStartedAt ?? active?.phase_started_at ?? active?.started_at ?? endedAt,
+      ended_reason: options.endedReason ?? active?.ended_reason ?? 'manual',
       updated_at: endedAt,
     };
     if (active?.id === flowStateId) {

@@ -15,6 +15,13 @@ create table if not exists public.flow_states (
   break_minutes integer null,
   rounds integer null,
   planned_total_minutes integer null,
+  current_round integer default 1,
+  current_phase text default 'flow',
+  actual_flow_minutes integer default 0,
+  actual_break_minutes integer default 0,
+  completed_rounds integer default 0,
+  phase_started_at timestamptz null,
+  ended_reason text null,
   source text default 'solo',
   created_at timestamptz default now(),
   updated_at timestamptz default now()
@@ -33,6 +40,13 @@ alter table public.flow_states add column if not exists flow_block_minutes integ
 alter table public.flow_states add column if not exists break_minutes integer null;
 alter table public.flow_states add column if not exists rounds integer null;
 alter table public.flow_states add column if not exists planned_total_minutes integer null;
+alter table public.flow_states add column if not exists current_round integer default 1;
+alter table public.flow_states add column if not exists current_phase text default 'flow';
+alter table public.flow_states add column if not exists actual_flow_minutes integer default 0;
+alter table public.flow_states add column if not exists actual_break_minutes integer default 0;
+alter table public.flow_states add column if not exists completed_rounds integer default 0;
+alter table public.flow_states add column if not exists phase_started_at timestamptz null;
+alter table public.flow_states add column if not exists ended_reason text null;
 alter table public.flow_states add column if not exists source text default 'solo';
 alter table public.flow_states add column if not exists created_at timestamptz default now();
 alter table public.flow_states add column if not exists updated_at timestamptz default now();
@@ -48,6 +62,20 @@ begin
     alter table public.flow_states
       add constraint flow_states_timer_mode_check
       check (timer_mode in ('open_ended', 'pomodoro', 'deep_flow', 'custom'));
+  end if;
+end $$;
+
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'flow_states_current_phase_check'
+      and conrelid = 'public.flow_states'::regclass
+  ) then
+    alter table public.flow_states
+      add constraint flow_states_current_phase_check
+      check (current_phase in ('flow', 'break', 'complete'));
   end if;
 end $$;
 

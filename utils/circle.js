@@ -477,3 +477,50 @@ export async function getCircleReceipt(roomId) {
     people_done: doneCount,
   };
 }
+
+export function subscribeToCircleRoom(roomId, handlers = {}) {
+  if (!roomId) {
+    return () => {};
+  }
+
+  const channel = supabase
+    .channel(`circle-room-${roomId}`)
+    .on(
+      'postgres_changes',
+      {
+        event: 'UPDATE',
+        schema: 'public',
+        table: 'circle_rooms',
+        filter: `id=eq.${roomId}`,
+      },
+      (payload) => {
+        trackEvent('circle_realtime_update_received', { update_type: 'room' });
+        handlers.onRoomChange?.(payload);
+      },
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'circle_participants',
+        filter: `room_id=eq.${roomId}`,
+      },
+      (payload) => {
+        trackEvent('circle_realtime_update_received', { update_type: 'participant' });
+        handlers.onParticipantsChange?.(payload);
+      },
+    )
+    .subscribe((status, error) => {
+      if (status === 'SUBSCRIBED') {
+        handlers.onConnected?.();
+      }
+      if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || error) {
+        handlers.onError?.(error ?? new Error(`CIRCLE realtime ${status}`));
+      }
+    });
+
+  return () => {
+    void supabase.removeChannel(channel);
+  };
+}

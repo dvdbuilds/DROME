@@ -2,11 +2,12 @@ import { Feather } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
 import * as Clipboard from 'expo-clipboard';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/utils/AuthContext';
+import { trackEvent } from '@/utils/analytics';
 import {
   completeExpiredCircleRoom,
   finishCircleRoom,
@@ -15,6 +16,7 @@ import {
   getCircleRoom,
   saveCircleCheckin,
   startCircleRoom,
+  subscribeToCircleRoom,
   updateCircleCommitment,
   updateCircleParticipantStatus,
 } from '@/utils/circle';
@@ -122,6 +124,9 @@ export default function CircleRoomScreen() {
   const [receipt, setReceipt] = useState(null);
   const [copyStatus, setCopyStatus] = useState('');
   const [now, setNow] = useState(Date.now());
+  const editingCommitmentRef = useRef(false);
+  const realtimeRefreshRef = useRef(null);
+  const roomMetaRef = useRef({ room_type: 'unknown', visibility: 'unknown' });
 
   const roomIdValue = Array.isArray(roomId) ? roomId[0] : roomId;
   const currentParticipant = useMemo(
@@ -139,14 +144,27 @@ export default function CircleRoomScreen() {
     return () => clearInterval(interval);
   }, [room?.status]);
 
-  const loadRoom = useCallback(async () => {
+  useEffect(() => {
+    editingCommitmentRef.current = isEditingCommitment;
+  }, [isEditingCommitment]);
+
+  useEffect(() => {
+    roomMetaRef.current = {
+      room_type: room?.room_type ?? 'unknown',
+      visibility: room?.visibility ?? 'unknown',
+    };
+  }, [room?.room_type, room?.visibility]);
+
+  const loadRoom = useCallback(async (options = {}) => {
     if (!roomIdValue) {
       setMessage('Room not found.');
       setIsLoading(false);
       return;
     }
 
-    setIsLoading(true);
+    if (!options.silent) {
+      setIsLoading(true);
+    }
     setMessage(null);
     try {
       const [nextRoom, nextParticipants] = await Promise.all([
@@ -160,23 +178,66 @@ export default function CircleRoomScreen() {
       setParticipants(nextParticipants);
       setNow(Date.now());
       const participant = nextParticipants.find((item) => item.user_id === user?.id);
-      setCommitmentText(participant?.commitment_text ?? '');
-      setCommitmentVisibility(participant?.commitment_visibility ?? (nextRoom?.visibility === 'public' ? 'category' : 'private'));
-      setCommitmentCategory(participant?.commitment_category ?? 'Studying');
+      const preserveDraft = options.preserveDraft === true && editingCommitmentRef.current;
+      if (!preserveDraft) {
+        setCommitmentText(participant?.commitment_text ?? '');
+        setCommitmentVisibility(participant?.commitment_visibility ?? (nextRoom?.visibility === 'public' ? 'category' : 'private'));
+        setCommitmentCategory(participant?.commitment_category ?? 'Studying');
+      }
       setSelectedCheckin(participant?.completed_checkin ?? 'Made progress');
-      setIsEditingCommitment(!participant?.commitment_text);
+      if (!preserveDraft) {
+        setIsEditingCommitment(!participant?.commitment_text);
+      }
     } catch (error) {
       setMessage(error?.message || "Couldn't load CIRCLE right now.");
     } finally {
-      setIsLoading(false);
+      if (!options.silent) {
+        setIsLoading(false);
+      }
     }
   }, [roomIdValue, user?.id]);
+
+  const refreshFromRealtime = useCallback(() => {
+    if (realtimeRefreshRef.current) {
+      clearTimeout(realtimeRefreshRef.current);
+    }
+    realtimeRefreshRef.current = setTimeout(() => {
+      realtimeRefreshRef.current = null;
+      void loadRoom({ preserveDraft: true, silent: true });
+    }, 260);
+  }, [loadRoom]);
 
   useFocusEffect(
     useCallback(() => {
       void loadRoom();
     }, [loadRoom]),
   );
+
+  useEffect(() => {
+    if (!roomIdValue) return undefined;
+    const unsubscribe = subscribeToCircleRoom(roomIdValue, {
+      onConnected: () => {
+        trackEvent('circle_realtime_connected', {
+          room_type: roomMetaRef.current.room_type,
+          visibility: roomMetaRef.current.visibility,
+        });
+      },
+      onRoomChange: refreshFromRealtime,
+      onParticipantsChange: refreshFromRealtime,
+      onError: (error) => {
+        if (__DEV__) {
+          console.warn('[circle] realtime skipped', error?.message ?? error);
+        }
+      },
+    });
+    return () => {
+      if (realtimeRefreshRef.current) {
+        clearTimeout(realtimeRefreshRef.current);
+        realtimeRefreshRef.current = null;
+      }
+      unsubscribe();
+    };
+  }, [refreshFromRealtime, roomIdValue]);
 
   async function copyInviteCode() {
     if (!room?.invite_code) return;

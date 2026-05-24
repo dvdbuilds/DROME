@@ -97,6 +97,10 @@ function normalizeParticipantStatus(value) {
     : 'joined';
 }
 
+function normalizeCheckin(value) {
+  return ['Completed', 'Made progress', 'Still working'].includes(String(value)) ? String(value) : 'Made progress';
+}
+
 function displayNameFromUser(user) {
   return (
     user?.user_metadata?.name ||
@@ -318,19 +322,107 @@ export async function updateCircleParticipantStatus({ roomId, status } = {}) {
   return data;
 }
 
-export async function completeCircleRoom(roomId) {
+export function calculateLockedMinutes(room, participant) {
+  const startedAt = new Date(room?.started_at ?? participant?.joined_at ?? Date.now()).getTime();
+  const endedAt = new Date(room?.ended_at ?? new Date().toISOString()).getTime();
+  if (!Number.isFinite(startedAt) || !Number.isFinite(endedAt)) return 0;
+  const rawMinutes = Math.max(0, Math.floor((endedAt - startedAt) / 60000));
+  return Math.min(Number(room?.duration_minutes ?? rawMinutes), rawMinutes);
+}
+
+export async function startCircleRoom(roomId) {
   await ensureOnline();
   const user = await getCurrentUser();
-  await updateCircleParticipantStatus({ roomId, status: 'done' });
-  await supabase
+  const startedAt = new Date().toISOString();
+  const { data, error } = await supabase
+    .from('circle_rooms')
+    .update({
+      status: 'active',
+      started_at: startedAt,
+      updated_at: startedAt,
+    })
+    .eq('id', roomId)
+    .eq('host_user_id', user.id)
+    .eq('status', 'waiting')
+    .select(ROOM_COLUMNS)
+    .single();
+
+  if (error) {
+    throw error;
+  }
+
+  await updateCircleParticipantStatus({ roomId, status: 'locked_in' });
+  trackEvent('circle_room_started', {
+    room_type: data.room_type,
+    visibility: data.visibility,
+    duration_minutes: data.duration_minutes,
+  });
+  return data;
+}
+
+export async function finishCircleRoom(roomId) {
+  await ensureOnline();
+  const user = await getCurrentUser();
+  const endedAt = new Date().toISOString();
+  const { data, error } = await supabase
     .from('circle_rooms')
     .update({
       status: 'complete',
-      ended_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+      ended_at: endedAt,
+      updated_at: endedAt,
     })
     .eq('id', roomId)
-    .eq('host_user_id', user.id);
+    .eq('host_user_id', user.id)
+    .select(ROOM_COLUMNS)
+    .single();
+
+  if (error) {
+    throw error;
+  }
+
+  trackEvent('circle_room_finished', {
+    room_type: data.room_type,
+    visibility: data.visibility,
+    duration_minutes: data.duration_minutes,
+  });
+  return data;
+}
+
+export async function saveCircleCheckin({ roomId, checkin } = {}) {
+  await ensureOnline();
+  const user = await getCurrentUser();
+  const [room, participants] = await Promise.all([getCircleRoom(roomId), getCircleParticipants(roomId)]);
+  const participant = participants.find((item) => item.user_id === user.id) ?? null;
+  const lockedMinutes = calculateLockedMinutes(room, participant);
+  const payload = {
+    room_id: roomId,
+    user_id: user.id,
+    display_name: displayNameFromUser(user),
+    status: participant?.status === 'joined' ? 'done' : participant?.status ?? 'done',
+    completed_checkin: normalizeCheckin(checkin),
+    locked_minutes: lockedMinutes,
+    updated_at: new Date().toISOString(),
+  };
+
+  const { data, error } = await supabase
+    .from('circle_participants')
+    .upsert(payload, { onConflict: 'room_id,user_id' })
+    .select(PARTICIPANT_COLUMNS)
+    .single();
+
+  if (error) {
+    throw error;
+  }
+
+  trackEvent('circle_checkin_saved', {
+    checkin: data.completed_checkin,
+    locked_minutes_bucket: String(Math.min(data.locked_minutes ?? 0, 60)),
+  });
+  return data;
+}
+
+export async function completeCircleRoom(roomId) {
+  await finishCircleRoom(roomId);
   return getCircleReceipt(roomId);
 }
 
@@ -338,13 +430,18 @@ export async function getCircleReceipt(roomId) {
   const user = await getCurrentUser();
   const [room, participants] = await Promise.all([getCircleRoom(roomId), getCircleParticipants(roomId)]);
   const participant = participants.find((item) => item.user_id === user.id) ?? null;
+  const doneCount = participants.filter((item) => item.status === 'done').length;
   trackEvent('circle_receipt_viewed', {
     room_type: room?.room_type ?? 'unknown',
     status: participant?.status ?? 'unknown',
+    people_joined: participants.length,
+    people_done: doneCount,
   });
   return {
     room,
     participant,
     participants,
+    people_joined: participants.length,
+    people_done: doneCount,
   };
 }

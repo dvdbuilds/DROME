@@ -2,16 +2,18 @@ import { Feather } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
 import * as Clipboard from 'expo-clipboard';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/utils/AuthContext';
 import {
-  completeCircleRoom,
+  finishCircleRoom,
   getCircleParticipants,
   getCircleReceipt,
   getCircleRoom,
+  saveCircleCheckin,
+  startCircleRoom,
   updateCircleCommitment,
   updateCircleParticipantStatus,
 } from '@/utils/circle';
@@ -53,6 +55,7 @@ const STATUS_OPTIONS = [
   { value: 'done', label: 'Done' },
   { value: 'resetting', label: 'Resetting' },
 ];
+const CHECKIN_OPTIONS = ['Completed', 'Made progress', 'Still working'];
 
 function statusLabel(status) {
   const match = STATUS_OPTIONS.find((option) => option.value === status);
@@ -68,11 +71,36 @@ function roomStatusLabel(status) {
   return 'Waiting';
 }
 
-function commitmentPreview(participant) {
+function commitmentPreview(participant, isSelf = false) {
   if (!participant?.commitment_text) return 'Commitment not set yet';
+  if (isSelf) return participant.commitment_text;
   if (participant.commitment_visibility === 'public') return participant.commitment_text;
   if (participant.commitment_visibility === 'category') return participant.commitment_category || 'Category set';
-  return 'Private commitment';
+  return 'Locked in';
+}
+
+function formatClock(secondsValue) {
+  const seconds = Math.max(0, Math.floor(Number(secondsValue ?? 0)));
+  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  const mm = String(minutes % 60).padStart(2, '0');
+  const ss = String(seconds % 60).padStart(2, '0');
+  return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+function roomTiming(room, now) {
+  const started = new Date(room?.started_at ?? Date.now()).getTime();
+  const durationSeconds = Number(room?.duration_minutes ?? 0) * 60;
+  if (!Number.isFinite(started) || !durationSeconds) {
+    return { elapsedSeconds: 0, remainingSeconds: 0, expired: false };
+  }
+  const elapsedSeconds = Math.max(0, Math.floor((now - started) / 1000));
+  const remainingSeconds = Math.max(0, durationSeconds - elapsedSeconds);
+  return {
+    elapsedSeconds,
+    remainingSeconds,
+    expired: elapsedSeconds >= durationSeconds,
+  };
 }
 
 export default function CircleRoomScreen() {
@@ -85,17 +113,30 @@ export default function CircleRoomScreen() {
   const [commitmentText, setCommitmentText] = useState('');
   const [commitmentVisibility, setCommitmentVisibility] = useState('private');
   const [commitmentCategory, setCommitmentCategory] = useState('Studying');
+  const [isEditingCommitment, setIsEditingCommitment] = useState(true);
+  const [selectedCheckin, setSelectedCheckin] = useState('Made progress');
   const [message, setMessage] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isWorking, setIsWorking] = useState(false);
   const [receipt, setReceipt] = useState(null);
   const [copyStatus, setCopyStatus] = useState('');
+  const [now, setNow] = useState(Date.now());
 
   const roomIdValue = Array.isArray(roomId) ? roomId[0] : roomId;
   const currentParticipant = useMemo(
     () => participants.find((participant) => participant.user_id === user?.id) ?? null,
     [participants, user?.id],
   );
+  const isHost = Boolean(room?.host_user_id && room.host_user_id === user?.id);
+  const timing = roomTiming(room, now);
+  const needsCheckin = room?.status === 'complete' && !currentParticipant?.completed_checkin;
+  const hasCheckin = Boolean(currentParticipant?.completed_checkin);
+
+  useEffect(() => {
+    if (room?.status !== 'active') return undefined;
+    const interval = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(interval);
+  }, [room?.status]);
 
   const loadRoom = useCallback(async () => {
     if (!roomIdValue) {
@@ -116,10 +157,13 @@ export default function CircleRoomScreen() {
       }
       setRoom(nextRoom);
       setParticipants(nextParticipants);
+      setNow(Date.now());
       const participant = nextParticipants.find((item) => item.user_id === user?.id);
       setCommitmentText(participant?.commitment_text ?? '');
       setCommitmentVisibility(participant?.commitment_visibility ?? (nextRoom?.visibility === 'public' ? 'category' : 'private'));
       setCommitmentCategory(participant?.commitment_category ?? 'Studying');
+      setSelectedCheckin(participant?.completed_checkin ?? 'Made progress');
+      setIsEditingCommitment(!participant?.commitment_text);
     } catch (error) {
       setMessage(error?.message || "Couldn't load CIRCLE right now.");
     } finally {
@@ -140,6 +184,13 @@ export default function CircleRoomScreen() {
     setTimeout(() => setCopyStatus(''), 1600);
   }
 
+  function replaceParticipant(participant) {
+    setParticipants((current) => {
+      const withoutSelf = current.filter((item) => item.user_id !== participant.user_id);
+      return [...withoutSelf, participant];
+    });
+  }
+
   async function saveCommitment() {
     if (isWorking) return;
     if (!commitmentText.trim()) {
@@ -155,10 +206,8 @@ export default function CircleRoomScreen() {
         commitmentVisibility,
         commitmentCategory: commitmentVisibility === 'category' ? commitmentCategory : null,
       });
-      setParticipants((current) => {
-        const withoutSelf = current.filter((item) => item.user_id !== participant.user_id);
-        return [...withoutSelf, participant];
-      });
+      replaceParticipant(participant);
+      setIsEditingCommitment(false);
       setMessage('Commitment saved.');
     } catch (error) {
       setMessage(error?.message || "Couldn't save commitment right now.");
@@ -167,19 +216,62 @@ export default function CircleRoomScreen() {
     }
   }
 
-  async function updateStatus(status) {
+  async function startRoom() {
     if (isWorking) return;
     setIsWorking(true);
     setMessage(null);
     try {
+      const nextRoom = await startCircleRoom(roomIdValue);
+      setRoom(nextRoom);
+      await loadRoom();
+    } catch (error) {
+      setMessage(error?.message || "Couldn't start CIRCLE right now.");
+    } finally {
+      setIsWorking(false);
+    }
+  }
+
+  async function finishRoom() {
+    if (isWorking) return;
+    setIsWorking(true);
+    setMessage(null);
+    try {
+      const nextRoom = await finishCircleRoom(roomIdValue);
+      setRoom(nextRoom);
+      await loadRoom();
+    } catch (error) {
+      setMessage(error?.message || "Couldn't finish CIRCLE right now.");
+    } finally {
+      setIsWorking(false);
+    }
+  }
+
+  async function updateStatus(status) {
+    if (isWorking || room?.status !== 'active') return;
+    setIsWorking(true);
+    setMessage(null);
+    try {
       const participant = await updateCircleParticipantStatus({ roomId: roomIdValue, status });
-      setParticipants((current) => {
-        const withoutSelf = current.filter((item) => item.user_id !== participant.user_id);
-        return [...withoutSelf, participant];
-      });
+      replaceParticipant(participant);
       setMessage(`${statusLabel(status)}.`);
     } catch (error) {
       setMessage(error?.message || "Couldn't update status right now.");
+    } finally {
+      setIsWorking(false);
+    }
+  }
+
+  async function saveCheckin() {
+    if (isWorking) return;
+    setIsWorking(true);
+    setMessage(null);
+    try {
+      const participant = await saveCircleCheckin({ roomId: roomIdValue, checkin: selectedCheckin });
+      replaceParticipant(participant);
+      const nextReceipt = await getCircleReceipt(roomIdValue);
+      setReceipt(nextReceipt);
+    } catch (error) {
+      setMessage(error?.message || "Couldn't save check-in right now.");
     } finally {
       setIsWorking(false);
     }
@@ -190,24 +282,22 @@ export default function CircleRoomScreen() {
     setIsWorking(true);
     setMessage(null);
     try {
-      const nextReceipt = await completeCircleRoom(roomIdValue);
+      const nextReceipt = await getCircleReceipt(roomIdValue);
       setReceipt(nextReceipt);
-      setRoom(nextReceipt.room);
-      setParticipants(nextReceipt.participants);
     } catch (error) {
-      try {
-        const nextReceipt = await getCircleReceipt(roomIdValue);
-        setReceipt(nextReceipt);
-      } catch {
-        setMessage(error?.message || "Couldn't open receipt right now.");
-      }
+      setMessage(error?.message || "Couldn't open receipt right now.");
     } finally {
       setIsWorking(false);
     }
   }
 
-  if (receipt) {
-    const participant = receipt.participant;
+  function renderReceipt() {
+    const participant = receipt?.participant ?? currentParticipant;
+    const peopleJoined = receipt?.people_joined ?? participants.length;
+    const peopleDone = receipt?.people_done ?? participants.filter((item) => item.status === 'done').length;
+    const checkin = participant?.completed_checkin || 'Made progress';
+    const lockedMinutes = Number(participant?.locked_minutes ?? 0);
+
     return (
       <ScrollView
         style={styles.root}
@@ -215,25 +305,32 @@ export default function CircleRoomScreen() {
         showsVerticalScrollIndicator={false}>
         <Text style={styles.kicker}>CIRCLE Receipt</Text>
         <Text style={styles.title}>CIRCLE complete.</Text>
-        <Text style={styles.subtitle}>Leave with proof, then choose what comes next.</Text>
+        <Text style={styles.subtitle}>
+          {room?.duration_minutes ?? receipt?.room?.duration_minutes ?? 0} min lock-in · {peopleJoined} people joined · {peopleDone} marked Done
+        </Text>
 
         <View style={styles.receiptGrid}>
           <View style={styles.receiptCard}>
             <Text style={styles.cardLabel}>Room duration</Text>
-            <Text style={styles.cardValue}>{receipt.room?.duration_minutes ?? 0} min</Text>
+            <Text style={styles.cardValue}>{receipt?.room?.duration_minutes ?? room?.duration_minutes ?? 0} min</Text>
           </View>
           <View style={styles.receiptCard}>
-            <Text style={styles.cardLabel}>Your status</Text>
-            <Text style={styles.cardValue}>{statusLabel(participant?.status ?? 'joined')}</Text>
+            <Text style={styles.cardLabel}>People joined</Text>
+            <Text style={styles.cardValue}>{peopleJoined}</Text>
           </View>
           <View style={styles.receiptCard}>
-            <Text style={styles.cardLabel}>Locked minutes</Text>
-            <Text style={styles.cardValue}>{participant?.locked_minutes ?? 0}</Text>
+            <Text style={styles.cardLabel}>Marked Done</Text>
+            <Text style={styles.cardValue}>{peopleDone}</Text>
           </View>
           <View style={styles.receiptCard}>
-            <Text style={styles.cardLabel}>Check-in</Text>
-            <Text style={styles.cardValue}>{participant?.completed_checkin || 'Made progress'}</Text>
+            <Text style={styles.cardLabel}>Your check-in</Text>
+            <Text style={styles.cardValue}>{checkin}</Text>
           </View>
+        </View>
+
+        <View style={styles.summaryPanel}>
+          <Text style={styles.sectionTitle}>You made progress for {lockedMinutes} min</Text>
+          <Text style={styles.sectionCopy}>Shareable CIRCLE receipts can come later. For now, this is your proof.</Text>
         </View>
 
         <View style={styles.bottomActions}>
@@ -249,6 +346,10 @@ export default function CircleRoomScreen() {
         </View>
       </ScrollView>
     );
+  }
+
+  if (receipt) {
+    return renderReceipt();
   }
 
   return (
@@ -268,7 +369,7 @@ export default function CircleRoomScreen() {
       <Text style={styles.kicker}>CIRCLE</Text>
       <Text style={styles.title}>{room?.title ?? 'CIRCLE'}</Text>
       <Text style={styles.subtitle}>
-        {room ? `${room.duration_minutes} min · ${roomStatusLabel(room.status)}` : 'Quiet room'}
+        {room ? `${room.duration_minutes} min - ${roomStatusLabel(room.status)}` : 'Quiet room'}
       </Text>
 
       {room?.invite_code ? (
@@ -283,86 +384,175 @@ export default function CircleRoomScreen() {
         </View>
       ) : null}
 
-      <View style={styles.section}>
-        <Text style={styles.sectionTitle}>What are you locking into?</Text>
-        <TextInput
-          value={commitmentText}
-          onChangeText={setCommitmentText}
-          placeholder="Finish Chapter 3"
-          placeholderTextColor={UI.faint}
-          style={styles.input}
-        />
+      {room?.status === 'waiting' ? (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Waiting room</Text>
+          <Text style={styles.sectionCopy}>
+            {isHost ? 'Start when everyone has entered a commitment.' : 'Waiting for host to start.'}
+          </Text>
+          {isHost ? (
+            <Pressable style={styles.primaryButton} onPress={startRoom} disabled={isWorking}>
+              <Text style={styles.primaryText}>Start CIRCLE</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
 
-        <View style={styles.visibilityStack}>
-          {VISIBILITY_OPTIONS.map((option) => {
-            const active = commitmentVisibility === option.value;
-            return (
-              <Pressable
-                key={option.value}
-                style={[styles.visibilityCard, active && styles.visibilityCardActive]}
-                onPress={() => setCommitmentVisibility(option.value)}>
-                <View style={styles.visibilityTop}>
-                  <Text style={[styles.visibilityLabel, active && styles.visibilityLabelActive]}>{option.label}</Text>
-                  {active ? <Feather name="check" size={14} color={UI.blue} /> : null}
-                </View>
-                <Text style={styles.visibilityCopy}>{option.copy}</Text>
+      {room?.status === 'active' ? (
+        <View style={styles.timerPanel}>
+          <Text style={styles.cardLabel}>Active lock-in</Text>
+          <Text style={styles.timerValue}>{formatClock(timing.remainingSeconds)}</Text>
+          <Text style={styles.sectionCopy}>Elapsed {formatClock(timing.elapsedSeconds)} · Remaining {formatClock(timing.remainingSeconds)}</Text>
+          {timing.expired ? (
+            isHost ? (
+              <Pressable style={styles.primaryButton} onPress={finishRoom} disabled={isWorking}>
+                <Text style={styles.primaryText}>Finish CIRCLE</Text>
               </Pressable>
-            );
-          })}
+            ) : (
+              <Text style={styles.message}>Time is up. Waiting for room to finish.</Text>
+            )
+          ) : null}
+        </View>
+      ) : null}
+
+      <View style={styles.section}>
+        <View style={styles.sectionHeaderRow}>
+          <Text style={styles.sectionTitle}>Your commitment</Text>
+          {currentParticipant?.commitment_text && !isEditingCommitment ? (
+            <Pressable onPress={() => setIsEditingCommitment(true)}>
+              <Text style={styles.linkText}>Edit commitment</Text>
+            </Pressable>
+          ) : null}
         </View>
 
-        {commitmentVisibility === 'category' ? (
-          <View style={styles.categoryWrap}>
-            {CATEGORY_OPTIONS.map((category) => (
+        {!isEditingCommitment && currentParticipant?.commitment_text ? (
+          <View style={styles.commitmentCard}>
+            <Text style={styles.commitmentText}>{currentParticipant.commitment_text}</Text>
+            <Text style={styles.sectionCopy}>
+              {VISIBILITY_OPTIONS.find((option) => option.value === currentParticipant.commitment_visibility)?.label ?? 'Private'}
+              {currentParticipant.commitment_category ? ` · ${currentParticipant.commitment_category}` : ''}
+            </Text>
+          </View>
+        ) : (
+          <>
+            <TextInput
+              value={commitmentText}
+              onChangeText={setCommitmentText}
+              placeholder="Finish Chapter 3"
+              placeholderTextColor={UI.faint}
+              style={styles.input}
+            />
+
+            <View style={styles.visibilityStack}>
+              {VISIBILITY_OPTIONS.map((option) => {
+                const active = commitmentVisibility === option.value;
+                return (
+                  <Pressable
+                    key={option.value}
+                    style={[styles.visibilityCard, active && styles.visibilityCardActive]}
+                    onPress={() => setCommitmentVisibility(option.value)}>
+                    <View style={styles.visibilityTop}>
+                      <Text style={[styles.visibilityLabel, active && styles.visibilityLabelActive]}>{option.label}</Text>
+                      {active ? <Feather name="check" size={14} color={UI.blue} /> : null}
+                    </View>
+                    <Text style={styles.visibilityCopy}>{option.copy}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            {commitmentVisibility === 'category' ? (
+              <View style={styles.categoryWrap}>
+                {CATEGORY_OPTIONS.map((category) => (
+                  <Pressable
+                    key={category}
+                    style={[styles.categoryChip, commitmentCategory === category && styles.categoryChipActive]}
+                    onPress={() => setCommitmentCategory(category)}>
+                    <Text style={[styles.categoryText, commitmentCategory === category && styles.categoryTextActive]}>
+                      {category}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            ) : null}
+
+            <Pressable style={styles.primaryButton} onPress={saveCommitment} disabled={isWorking}>
+              <Text style={styles.primaryText}>{currentParticipant?.commitment_text ? 'Save commitment' : 'Add commitment'}</Text>
+            </Pressable>
+          </>
+        )}
+      </View>
+
+      {room?.status === 'active' ? (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Update your status</Text>
+          <View style={styles.statusGrid}>
+            {STATUS_OPTIONS.map((option) => (
               <Pressable
-                key={category}
-                style={[styles.categoryChip, commitmentCategory === category && styles.categoryChipActive]}
-                onPress={() => setCommitmentCategory(category)}>
-                <Text style={[styles.categoryText, commitmentCategory === category && styles.categoryTextActive]}>
-                  {category}
+                key={option.value}
+                style={[styles.statusButton, currentParticipant?.status === option.value && styles.statusButtonActive]}
+                onPress={() => updateStatus(option.value)}
+                disabled={isWorking}>
+                <Text style={[styles.statusText, currentParticipant?.status === option.value && styles.statusTextActive]}>
+                  {option.label}
                 </Text>
               </Pressable>
             ))}
           </View>
-        ) : null}
-
-        <Pressable style={styles.primaryButton} onPress={saveCommitment} disabled={isWorking}>
-          <Text style={styles.primaryText}>Save commitment</Text>
-        </Pressable>
-      </View>
-
-      <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Status</Text>
-        <View style={styles.statusGrid}>
-          {STATUS_OPTIONS.map((option) => (
-            <Pressable
-              key={option.value}
-              style={[styles.statusButton, currentParticipant?.status === option.value && styles.statusButtonActive]}
-              onPress={() => updateStatus(option.value)}
-              disabled={isWorking}>
-              <Text style={[styles.statusText, currentParticipant?.status === option.value && styles.statusTextActive]}>
-                {option.label}
-              </Text>
-            </Pressable>
-          ))}
         </View>
-      </View>
+      ) : null}
+
+      {room?.status === 'complete' ? (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>How did your lock-in go?</Text>
+          {needsCheckin ? (
+            <>
+              <View style={styles.statusGrid}>
+                {CHECKIN_OPTIONS.map((option) => (
+                  <Pressable
+                    key={option}
+                    style={[styles.statusButton, selectedCheckin === option && styles.statusButtonActive]}
+                    onPress={() => setSelectedCheckin(option)}
+                    disabled={isWorking}>
+                    <Text style={[styles.statusText, selectedCheckin === option && styles.statusTextActive]}>
+                      {option}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+              <Pressable style={styles.primaryButton} onPress={saveCheckin} disabled={isWorking}>
+                <Text style={styles.primaryText}>Save check-in</Text>
+              </Pressable>
+            </>
+          ) : (
+            <>
+              <Text style={styles.sectionCopy}>Your check-in: {currentParticipant?.completed_checkin ?? 'Made progress'}</Text>
+              <Pressable style={styles.primaryButton} onPress={showReceipt} disabled={isWorking}>
+                <Text style={styles.primaryText}>View receipt</Text>
+              </Pressable>
+            </>
+          )}
+        </View>
+      ) : null}
 
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>People here</Text>
-        <Text style={styles.sectionCopy}>Refresh when you want the latest room receipt.</Text>
+        <Text style={styles.sectionCopy}>Refresh room when you want the latest updates.</Text>
         <View style={styles.participantStack}>
-          {participants.length > 0 ? participants.map((participant) => (
-            <View key={participant.id} style={styles.participantCard}>
-              <View>
-                <Text style={styles.participantName}>
-                  {participant.user_id === user?.id ? 'You' : participant.display_name || 'DROME user'}
-                </Text>
-                <Text style={styles.participantCommitment}>{commitmentPreview(participant)}</Text>
+          {participants.length > 0 ? participants.map((participant) => {
+            const isSelf = participant.user_id === user?.id;
+            return (
+              <View key={participant.id} style={styles.participantCard}>
+                <View style={styles.participantText}>
+                  <Text style={styles.participantName}>
+                    {isSelf ? 'You' : participant.display_name || 'Someone'}
+                  </Text>
+                  <Text style={styles.participantCommitment}>{commitmentPreview(participant, isSelf)}</Text>
+                </View>
+                <Text style={styles.participantStatus}>{statusLabel(participant.status)}</Text>
               </View>
-              <Text style={styles.participantStatus}>{statusLabel(participant.status)}</Text>
-            </View>
-          )) : (
+            );
+          }) : (
             <View style={styles.participantCard}>
               <Text style={styles.participantCommitment}>Participants will appear here.</Text>
             </View>
@@ -373,11 +563,18 @@ export default function CircleRoomScreen() {
       {message ? <Text style={styles.message}>{message}</Text> : null}
 
       <View style={styles.bottomActions}>
-        <Pressable style={styles.primaryButton} onPress={showReceipt} disabled={isWorking}>
-          <Text style={styles.primaryText}>Show receipt</Text>
-        </Pressable>
+        {room?.status === 'active' && isHost ? (
+          <Pressable style={styles.primaryButton} onPress={finishRoom} disabled={isWorking}>
+            <Text style={styles.primaryText}>Finish CIRCLE</Text>
+          </Pressable>
+        ) : null}
+        {room?.status === 'complete' && hasCheckin ? (
+          <Pressable style={styles.primaryButton} onPress={showReceipt} disabled={isWorking}>
+            <Text style={styles.primaryText}>Show receipt</Text>
+          </Pressable>
+        ) : null}
         <Pressable style={styles.secondaryButton} onPress={loadRoom}>
-          <Text style={styles.secondaryText}>Refresh</Text>
+          <Text style={styles.secondaryText}>Refresh room</Text>
         </Pressable>
       </View>
     </ScrollView>
@@ -437,6 +634,12 @@ const styles = StyleSheet.create({
     marginBottom: 14,
     gap: 12,
   },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
   sectionTitle: {
     color: UI.text,
     fontSize: 17,
@@ -446,6 +649,11 @@ const styles = StyleSheet.create({
     color: UI.muted,
     fontSize: 12,
     lineHeight: 17,
+  },
+  linkText: {
+    color: UI.blue,
+    fontSize: 12,
+    fontWeight: '700',
   },
   inviteCard: {
     borderRadius: 18,
@@ -486,6 +694,34 @@ const styles = StyleSheet.create({
     color: UI.blue,
     fontSize: 12,
     fontWeight: '700',
+  },
+  timerPanel: {
+    borderRadius: 22,
+    borderWidth: 1,
+    borderColor: 'rgba(134, 183, 255, 0.24)',
+    backgroundColor: 'rgba(134, 183, 255, 0.08)',
+    padding: 17,
+    marginBottom: 14,
+    gap: 10,
+  },
+  timerValue: {
+    color: UI.text,
+    fontSize: 52,
+    fontWeight: '300',
+    letterSpacing: 1,
+  },
+  commitmentCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: UI.border,
+    backgroundColor: UI.panelSoft,
+    padding: 13,
+  },
+  commitmentText: {
+    color: UI.text,
+    fontSize: 15,
+    lineHeight: 21,
+    marginBottom: 8,
   },
   input: {
     minHeight: 52,
@@ -570,6 +806,7 @@ const styles = StyleSheet.create({
     backgroundColor: UI.panelSoft,
     alignItems: 'center',
     justifyContent: 'center',
+    paddingHorizontal: 8,
   },
   statusButtonActive: {
     borderColor: 'rgba(134, 183, 255, 0.48)',
@@ -579,6 +816,7 @@ const styles = StyleSheet.create({
     color: UI.muted,
     fontSize: 12,
     fontWeight: '700',
+    textAlign: 'center',
   },
   statusTextActive: {
     color: UI.blue,
@@ -598,6 +836,9 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 12,
   },
+  participantText: {
+    flex: 1,
+  },
   participantName: {
     color: UI.text,
     fontSize: 13,
@@ -607,7 +848,6 @@ const styles = StyleSheet.create({
     color: UI.muted,
     fontSize: 12,
     marginTop: 4,
-    maxWidth: 220,
   },
   participantStatus: {
     color: UI.blue,
@@ -653,7 +893,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 10,
-    marginBottom: 22,
+    marginBottom: 14,
   },
   receiptCard: {
     width: '48%',
@@ -670,5 +910,14 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: '800',
     marginTop: 10,
+  },
+  summaryPanel: {
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: UI.border,
+    backgroundColor: UI.panel,
+    padding: 15,
+    marginBottom: 20,
+    gap: 8,
   },
 });

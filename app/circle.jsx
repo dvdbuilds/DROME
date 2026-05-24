@@ -1,6 +1,7 @@
 import { Feather } from '@expo/vector-icons';
+import { useFocusEffect } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -10,6 +11,7 @@ import {
   joinPublicCircleRoom,
 } from '@/utils/circle';
 import { trackEvent } from '@/utils/analytics';
+import { ensureDisplayName } from '@/utils/profile';
 
 const UI = {
   bg: '#030508',
@@ -61,6 +63,30 @@ export default function CircleScreen() {
   useEffect(() => {
     trackEvent('circle_opened');
   }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      let cancelled = false;
+      async function checkProfile() {
+        try {
+          const profile = await ensureDisplayName();
+          if (!cancelled && !profile) {
+            trackEvent('circle_profile_required', { source: 'circle_open' });
+            router.replace({ pathname: '/profile-setup', params: { returnTo: '/circle' } });
+          }
+        } catch {
+          if (!cancelled) {
+            trackEvent('circle_profile_required', { source: 'circle_open' });
+            router.replace({ pathname: '/profile-setup', params: { returnTo: '/circle' } });
+          }
+        }
+      }
+      void checkProfile();
+      return () => {
+        cancelled = true;
+      };
+    }, [router]),
+  );
 
   async function openPublicRoom(roomType) {
     if (isWorking) return;
@@ -154,7 +180,7 @@ export default function CircleScreen() {
               <View style={styles.roomCardTop}>
                 <View>
                   <Text style={styles.roomTitle}>{room.title}</Text>
-                  <Text style={styles.roomMeta}>{room.duration} · Quiet room</Text>
+                  <Text style={styles.roomMeta}>{room.duration} - Quiet room</Text>
                 </View>
                 <Feather name="arrow-right" size={18} color={UI.blue} />
               </View>

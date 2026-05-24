@@ -8,6 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/utils/AuthContext';
 import {
+  completeExpiredCircleRoom,
   finishCircleRoom,
   getCircleParticipants,
   getCircleReceipt,
@@ -246,6 +247,21 @@ export default function CircleRoomScreen() {
     }
   }
 
+  async function completeExpiredRoom() {
+    if (isWorking) return;
+    setIsWorking(true);
+    setMessage(null);
+    try {
+      const nextRoom = await completeExpiredCircleRoom(roomIdValue);
+      setRoom(nextRoom);
+      await loadRoom();
+    } catch (error) {
+      setMessage(error?.message || "Couldn't complete CIRCLE right now.");
+    } finally {
+      setIsWorking(false);
+    }
+  }
+
   async function updateStatus(status) {
     if (isWorking || room?.status !== 'active') return;
     setIsWorking(true);
@@ -266,6 +282,9 @@ export default function CircleRoomScreen() {
     setIsWorking(true);
     setMessage(null);
     try {
+      if (room?.status === 'active' && timing.expired) {
+        await completeExpiredCircleRoom(roomIdValue);
+      }
       const participant = await saveCircleCheckin({ roomId: roomIdValue, checkin: selectedCheckin });
       replaceParticipant(participant);
       const nextReceipt = await getCircleReceipt(roomIdValue);
@@ -306,7 +325,7 @@ export default function CircleRoomScreen() {
         <Text style={styles.kicker}>CIRCLE Receipt</Text>
         <Text style={styles.title}>CIRCLE complete.</Text>
         <Text style={styles.subtitle}>
-          {room?.duration_minutes ?? receipt?.room?.duration_minutes ?? 0} min lock-in · {peopleJoined} people joined · {peopleDone} marked Done
+          {room?.duration_minutes ?? receipt?.room?.duration_minutes ?? 0} min lock-in - {peopleJoined} people joined - {peopleDone} marked Done
         </Text>
 
         <View style={styles.receiptGrid}>
@@ -402,14 +421,19 @@ export default function CircleRoomScreen() {
         <View style={styles.timerPanel}>
           <Text style={styles.cardLabel}>Active lock-in</Text>
           <Text style={styles.timerValue}>{formatClock(timing.remainingSeconds)}</Text>
-          <Text style={styles.sectionCopy}>Elapsed {formatClock(timing.elapsedSeconds)} · Remaining {formatClock(timing.remainingSeconds)}</Text>
+          <Text style={styles.sectionCopy}>Elapsed {formatClock(timing.elapsedSeconds)} - Remaining {formatClock(timing.remainingSeconds)}</Text>
           {timing.expired ? (
             isHost ? (
               <Pressable style={styles.primaryButton} onPress={finishRoom} disabled={isWorking}>
                 <Text style={styles.primaryText}>Finish CIRCLE</Text>
               </Pressable>
             ) : (
-              <Text style={styles.message}>Time is up. Waiting for room to finish.</Text>
+              <>
+                <Text style={styles.message}>Time is up.</Text>
+                <Pressable style={styles.primaryButton} onPress={completeExpiredRoom} disabled={isWorking}>
+                  <Text style={styles.primaryText}>Complete check-in</Text>
+                </Pressable>
+              </>
             )
           ) : null}
         </View>
@@ -430,7 +454,7 @@ export default function CircleRoomScreen() {
             <Text style={styles.commitmentText}>{currentParticipant.commitment_text}</Text>
             <Text style={styles.sectionCopy}>
               {VISIBILITY_OPTIONS.find((option) => option.value === currentParticipant.commitment_visibility)?.label ?? 'Private'}
-              {currentParticipant.commitment_category ? ` · ${currentParticipant.commitment_category}` : ''}
+              {currentParticipant.commitment_category ? ` - ${currentParticipant.commitment_category}` : ''}
             </Text>
           </View>
         ) : (

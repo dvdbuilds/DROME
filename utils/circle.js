@@ -2,6 +2,7 @@ import NetInfo from '@react-native-community/netinfo';
 import * as Crypto from 'expo-crypto';
 
 import { trackEvent } from './analytics';
+import { getDisplayNameFallback, getOrCreateUserProfile, isValidDisplayName } from './profile';
 import { supabase } from './supabase';
 
 const ROOM_PRESETS = {
@@ -103,11 +104,18 @@ function normalizeCheckin(value) {
 
 function displayNameFromUser(user) {
   return (
-    user?.user_metadata?.name ||
-    user?.user_metadata?.full_name ||
-    user?.email?.split('@')?.[0] ||
-    'DROME user'
+    getDisplayNameFallback(user) ||
+    'Someone'
   );
+}
+
+async function getCircleDisplayName(user) {
+  try {
+    const profile = await getOrCreateUserProfile();
+    return isValidDisplayName(profile?.display_name) ? profile.display_name.trim() : 'Someone';
+  } catch {
+    return displayNameFromUser(user);
+  }
 }
 
 async function ensureOnline() {
@@ -116,11 +124,11 @@ async function ensureOnline() {
   }
 }
 
-async function addParticipant({ roomId, user, status = 'joined' }) {
+async function addParticipant({ roomId, user, status = 'joined', displayName = null }) {
   const payload = {
     room_id: roomId,
     user_id: user.id,
-    display_name: displayNameFromUser(user),
+    display_name: displayName || (await getCircleDisplayName(user)),
     status,
     updated_at: new Date().toISOString(),
   };
@@ -158,6 +166,7 @@ export async function createCircleRoom({
 } = {}) {
   await ensureOnline();
   const user = await getCurrentUser();
+  const displayName = await getCircleDisplayName(user);
   if (__DEV__) {
     console.log('[circle] create room auth', { hasUser: Boolean(user?.id) });
   }
@@ -190,7 +199,7 @@ export async function createCircleRoom({
     throw error;
   }
 
-  await addParticipant({ roomId: payload.id, user });
+  await addParticipant({ roomId: payload.id, user, displayName });
   trackEvent('circle_room_created', {
     room_type: payload.room_type,
     visibility: payload.visibility,
@@ -202,6 +211,7 @@ export async function createCircleRoom({
 export async function joinCircleRoomByCode(inviteCode) {
   await ensureOnline();
   const user = await getCurrentUser();
+  const displayName = await getCircleDisplayName(user);
   const code = normalizeInviteCode(inviteCode);
   if (!code) {
     throw new Error('Room not found.');
@@ -209,7 +219,7 @@ export async function joinCircleRoomByCode(inviteCode) {
 
   const { data: room, error } = await supabase.rpc('join_circle_room_by_code', {
     target_invite_code: code,
-    participant_display_name: displayNameFromUser(user),
+    participant_display_name: displayName,
   });
   if (error) {
     throw error;
@@ -273,7 +283,7 @@ export async function updateCircleCommitment({
   const payload = {
     room_id: roomId,
     user_id: user.id,
-    display_name: displayNameFromUser(user),
+    display_name: await getCircleDisplayName(user),
     commitment_text: String(commitmentText ?? '').trim() || null,
     commitment_visibility: normalizeCommitmentVisibility(commitmentVisibility),
     commitment_category: commitmentCategory ? String(commitmentCategory).trim() : null,
@@ -306,7 +316,7 @@ export async function updateCircleParticipantStatus({ roomId, status } = {}) {
       {
         room_id: roomId,
         user_id: user.id,
-        display_name: displayNameFromUser(user),
+        display_name: await getCircleDisplayName(user),
         status: nextStatus,
         updated_at: new Date().toISOString(),
       },
@@ -323,7 +333,12 @@ export async function updateCircleParticipantStatus({ roomId, status } = {}) {
 }
 
 export function calculateLockedMinutes(room, participant) {
-  const startedAt = new Date(room?.started_at ?? participant?.joined_at ?? Date.now()).getTime();
+  const roomStartedAt = new Date(room?.started_at ?? participant?.joined_at ?? Date.now()).getTime();
+  const participantJoinedAt = new Date(participant?.joined_at ?? room?.started_at ?? Date.now()).getTime();
+  const startedAt = Math.max(
+    Number.isFinite(roomStartedAt) ? roomStartedAt : 0,
+    Number.isFinite(participantJoinedAt) ? participantJoinedAt : 0,
+  );
   const endedAt = new Date(room?.ended_at ?? new Date().toISOString()).getTime();
   if (!Number.isFinite(startedAt) || !Number.isFinite(endedAt)) return 0;
   const rawMinutes = Math.max(0, Math.floor((endedAt - startedAt) / 60000));
@@ -388,6 +403,23 @@ export async function finishCircleRoom(roomId) {
   return data;
 }
 
+export async function completeExpiredCircleRoom(roomId) {
+  await ensureOnline();
+  const { data, error } = await supabase.rpc('complete_expired_circle_room', {
+    target_room_id: roomId,
+  });
+  if (error) {
+    throw error;
+  }
+  if (data?.status === 'complete') {
+    trackEvent('circle_expired_room_completed', {
+      room_type: data?.room_type ?? 'unknown',
+      visibility: data?.visibility ?? 'unknown',
+    });
+  }
+  return data;
+}
+
 export async function saveCircleCheckin({ roomId, checkin } = {}) {
   await ensureOnline();
   const user = await getCurrentUser();
@@ -397,7 +429,7 @@ export async function saveCircleCheckin({ roomId, checkin } = {}) {
   const payload = {
     room_id: roomId,
     user_id: user.id,
-    display_name: displayNameFromUser(user),
+    display_name: await getCircleDisplayName(user),
     status: participant?.status === 'joined' ? 'done' : participant?.status ?? 'done',
     completed_checkin: normalizeCheckin(checkin),
     locked_minutes: lockedMinutes,

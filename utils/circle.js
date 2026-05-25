@@ -29,6 +29,24 @@ const ROOM_PRESETS = {
   },
 };
 
+const PUBLIC_MATCHING_CONFIG = {
+  study_sprint: {
+    maxParticipants: 12,
+    waitingRoomAgeLimitMinutes: 15,
+    activeJoinGraceMinutes: 5,
+  },
+  deep_work: {
+    maxParticipants: 10,
+    waitingRoomAgeLimitMinutes: 20,
+    activeJoinGraceMinutes: 8,
+  },
+  night_grind: {
+    maxParticipants: 10,
+    waitingRoomAgeLimitMinutes: 30,
+    activeJoinGraceMinutes: 10,
+  },
+};
+
 const ROOM_COLUMNS = 'id, host_user_id, room_type, visibility, title, invite_code, duration_minutes, timer_mode, status, started_at, ended_at, created_at, updated_at';
 const PARTICIPANT_COLUMNS = 'id, room_id, user_id, display_name, commitment_text, commitment_visibility, commitment_category, status, joined_at, left_at, completed_checkin, locked_minutes, created_at, updated_at';
 
@@ -106,6 +124,21 @@ function isDoneParticipant(participant) {
   return participant?.status === 'done' || String(participant?.completed_checkin ?? '').toLowerCase() === 'completed';
 }
 
+function participantCountBucket(count) {
+  const number = Number(count ?? 0);
+  if (number <= 0) return '0';
+  if (number <= 3) return '1_3';
+  if (number <= 6) return '4_6';
+  if (number <= 10) return '7_10';
+  return '11_plus';
+}
+
+function minutesSince(value, now = Date.now()) {
+  const timestamp = new Date(value ?? 0).getTime();
+  if (!Number.isFinite(timestamp) || timestamp <= 0) return Infinity;
+  return Math.max(0, (now - timestamp) / 60000);
+}
+
 function displayNameFromUser(user) {
   return (
     getDisplayNameFallback(user) ||
@@ -134,6 +167,7 @@ async function addParticipant({ roomId, user, status = 'joined', displayName = n
     user_id: user.id,
     display_name: displayName || (await getCircleDisplayName(user)),
     status,
+    left_at: status === 'left' ? new Date().toISOString() : null,
     updated_at: new Date().toISOString(),
   };
   const { data, error } = await supabase
@@ -245,7 +279,106 @@ export async function joinPublicCircleRoom(roomType) {
   if (!preset) {
     throw new Error('Room not found.');
   }
+  await ensureOnline();
+  const user = await getCurrentUser();
+  const displayName = await getCircleDisplayName(user);
+  const config = PUBLIC_MATCHING_CONFIG[preset.roomType] ?? PUBLIC_MATCHING_CONFIG.deep_work;
+  const { data: candidates, error } = await supabase
+    .from('circle_rooms')
+    .select(ROOM_COLUMNS)
+    .eq('visibility', 'public')
+    .eq('room_type', preset.roomType)
+    .in('status', ['waiting', 'active'])
+    .order('created_at', { ascending: true })
+    .limit(20);
+
+  if (error) {
+    throw error;
+  }
+
+  if (__DEV__) {
+    console.log('[circle-public-match] candidates found', {
+      roomType: preset.roomType,
+      count: Array.isArray(candidates) ? candidates.length : 0,
+    });
+  }
+
+  const now = Date.now();
+  for (const candidate of Array.isArray(candidates) ? candidates : []) {
+    let skipReason = null;
+    if (candidate.status === 'waiting') {
+      const waitingAge = minutesSince(candidate.created_at, now);
+      if (waitingAge > config.waitingRoomAgeLimitMinutes) {
+        skipReason = 'waiting_room_old';
+      }
+    } else if (candidate.status === 'active') {
+      const elapsedMinutes = minutesSince(candidate.started_at, now);
+      const durationMinutes = Number(candidate.duration_minutes ?? preset.durationMinutes);
+      if (!candidate.started_at || elapsedMinutes >= durationMinutes) {
+        skipReason = 'active_room_expired';
+      } else if (elapsedMinutes > config.activeJoinGraceMinutes) {
+        skipReason = 'active_join_grace_elapsed';
+      }
+    }
+
+    if (skipReason) {
+      if (__DEV__) {
+        console.log('[circle-public-match] skipped room reason', {
+          roomType: preset.roomType,
+          reason: skipReason,
+          status: candidate.status,
+        });
+      }
+      continue;
+    }
+
+    const participants = await getCircleParticipants(candidate.id);
+    const activeCount = participants.filter((participant) => participant.status !== 'left').length;
+    const existingParticipant = participants.find((participant) => participant.user_id === user.id);
+    const nextActiveCount = activeCount + (existingParticipant?.status && existingParticipant.status !== 'left' ? 0 : 1);
+    if (nextActiveCount > config.maxParticipants) {
+      if (__DEV__) {
+        console.log('[circle-public-match] skipped room reason', {
+          roomType: preset.roomType,
+          reason: 'max_participants',
+          status: candidate.status,
+        });
+      }
+      continue;
+    }
+
+    await addParticipant({ roomId: candidate.id, user, displayName, status: 'joined' });
+    if (__DEV__) {
+      console.log('[circle-public-match] selected existing room', {
+        roomType: preset.roomType,
+        status: candidate.status,
+        activeCount: nextActiveCount,
+      });
+    }
+    trackEvent('circle_public_room_matched', {
+      room_type: candidate.room_type,
+      matched_existing: true,
+      status_joined: candidate.status,
+      participant_count_bucket: participantCountBucket(nextActiveCount),
+    });
+    trackEvent('circle_room_joined', {
+      room_type: candidate.room_type,
+      visibility: candidate.visibility,
+      source: 'public_room',
+    });
+    return candidate;
+  }
+
   const room = await createCircleRoom(preset);
+  if (__DEV__) {
+    console.log('[circle-public-match] created new room', { roomType: preset.roomType });
+  }
+  trackEvent('circle_public_room_matched', {
+    room_type: room.room_type,
+    matched_existing: false,
+    status_joined: 'new',
+    participant_count_bucket: participantCountBucket(1),
+  });
   trackEvent('circle_room_joined', {
     room_type: room.room_type,
     visibility: room.visibility,

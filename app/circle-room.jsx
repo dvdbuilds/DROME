@@ -117,6 +117,22 @@ function formatInviteCode(value) {
   return code.replace(/(.{3})(?=.)/g, '$1-');
 }
 
+function dedupeParticipants(list) {
+  const byKey = new Map();
+  (Array.isArray(list) ? list : []).forEach((participant) => {
+    const key = participant?.user_id || participant?.id;
+    if (!key) return;
+    byKey.set(key, participant);
+  });
+  return Array.from(byKey.values());
+}
+
+function presenceCountLabel(count) {
+  if (count <= 0) return 'Quiet room';
+  if (count === 1) return '1 person here';
+  return `${count} people here`;
+}
+
 export default function CircleRoomScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -144,10 +160,24 @@ export default function CircleRoomScreen() {
     () => participants.find((participant) => participant.user_id === user?.id) ?? null,
     [participants, user?.id],
   );
+  const activeParticipants = useMemo(
+    () => participants.filter((participant) => participant.status !== 'left'),
+    [participants],
+  );
+  const leftParticipants = useMemo(
+    () => participants.filter((participant) => participant.status === 'left'),
+    [participants],
+  );
   const isHost = Boolean(room?.host_user_id && room.host_user_id === user?.id);
   const timing = roomTiming(room, now);
   const needsCheckin = room?.status === 'complete' && !currentParticipant?.completed_checkin;
   const hasCheckin = Boolean(currentParticipant?.completed_checkin);
+  const activeCountText = presenceCountLabel(activeParticipants.length);
+  const waitingCopy = !isHost
+    ? 'Waiting for host to start.'
+    : activeParticipants.length <= 1
+      ? 'Share your code to bring someone in.'
+      : 'Everyone can add a commitment before the room starts.';
 
   useEffect(() => {
     if (room?.status !== 'active') return undefined;
@@ -185,10 +215,11 @@ export default function CircleRoomScreen() {
       if (!nextRoom) {
         setMessage('Room not found.');
       }
+      const cleanParticipants = dedupeParticipants(nextParticipants);
       setRoom(nextRoom);
-      setParticipants(nextParticipants);
+      setParticipants(cleanParticipants);
       setNow(Date.now());
-      const participant = nextParticipants.find((item) => item.user_id === user?.id);
+      const participant = cleanParticipants.find((item) => item.user_id === user?.id);
       const preserveDraft = options.preserveDraft === true && editingCommitmentRef.current;
       if (!preserveDraft) {
         setCommitmentText(participant?.commitment_text ?? '');
@@ -373,6 +404,11 @@ export default function CircleRoomScreen() {
     try {
       const participant = await updateCircleParticipantStatus({ roomId: roomIdValue, status });
       replaceParticipant(participant);
+      trackEvent('circle_presence_status_updated', {
+        status,
+        room_type: room?.room_type ?? 'unknown',
+        visibility: room?.visibility ?? 'unknown',
+      });
       setMessage(`${statusLabel(status)}.`);
     } catch (error) {
       setMessage(error?.message || "Couldn't update status right now.");
@@ -459,7 +495,7 @@ export default function CircleRoomScreen() {
         <Text style={styles.kicker}>CIRCLE Receipt</Text>
         <Text style={styles.title}>CIRCLE complete.</Text>
         <Text style={styles.subtitle}>
-          {room?.duration_minutes ?? receipt?.room?.duration_minutes ?? 0} min lock-in - {peopleJoined} people joined - {peopleDone} marked Done
+          {room?.duration_minutes ?? receipt?.room?.duration_minutes ?? 0} min lock-in - {peopleJoined} people showed up - {peopleDone} marked Done
         </Text>
 
         <View style={styles.receiptGrid}>
@@ -468,7 +504,7 @@ export default function CircleRoomScreen() {
             <Text style={styles.cardValue}>{receipt?.room?.duration_minutes ?? room?.duration_minutes ?? 0} min</Text>
           </View>
           <View style={styles.receiptCard}>
-            <Text style={styles.cardLabel}>People joined</Text>
+            <Text style={styles.cardLabel}>People showed up</Text>
             <Text style={styles.cardValue}>{peopleJoined}</Text>
           </View>
           <View style={styles.receiptCard}>
@@ -482,7 +518,10 @@ export default function CircleRoomScreen() {
         </View>
 
         <View style={styles.summaryPanel}>
-          <Text style={styles.sectionTitle}>You made progress for {lockedMinutes} min</Text>
+          <Text style={styles.sectionTitle}>
+            {peopleJoined} people showed up - {peopleDone} marked Done
+          </Text>
+          <Text style={styles.sectionCopy}>You made progress for {lockedMinutes} min.</Text>
           <Text style={styles.sectionCopy}>Shareable CIRCLE receipts can come later. For now, this is your proof.</Text>
         </View>
 
@@ -524,6 +563,7 @@ export default function CircleRoomScreen() {
       <Text style={styles.subtitle}>
         {room ? `${room.duration_minutes} min - ${roomStatusLabel(room.status)}` : 'Quiet room'}
       </Text>
+      <Text style={styles.presenceLine}>{activeCountText}</Text>
 
       {room?.visibility === 'private' && room?.invite_code ? (
         <View style={styles.inviteCard}>
@@ -553,9 +593,7 @@ export default function CircleRoomScreen() {
       {room?.status === 'waiting' ? (
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Waiting room</Text>
-          <Text style={styles.sectionCopy}>
-            {isHost ? 'Start when everyone has entered a commitment.' : 'Waiting for host to start.'}
-          </Text>
+          <Text style={styles.sectionCopy}>{waitingCopy}</Text>
           {isHost ? (
             <Pressable style={styles.primaryButton} onPress={startRoom} disabled={isWorking}>
               <Text style={styles.primaryText}>Start CIRCLE</Text>
@@ -569,6 +607,16 @@ export default function CircleRoomScreen() {
           <Text style={styles.cardLabel}>Active lock-in</Text>
           <Text style={styles.timerValue}>{formatClock(timing.remainingSeconds)}</Text>
           <Text style={styles.sectionCopy}>Elapsed {formatClock(timing.elapsedSeconds)} - Remaining {formatClock(timing.remainingSeconds)}</Text>
+          <Text style={styles.sectionCopy}>Stay with your commitment. Update your status when needed.</Text>
+          {!timing.expired ? (
+            <Pressable
+              style={[styles.pulseButton, currentParticipant?.status === 'still_here' && styles.pulseButtonActive]}
+              onPress={() => updateStatus('still_here')}
+              disabled={isWorking}>
+              <Feather name="activity" size={14} color={UI.blue} />
+              <Text style={styles.pulseButtonText}>Still here</Text>
+            </Pressable>
+          ) : null}
           {timing.expired ? (
             isHost ? (
               <Pressable style={styles.primaryButton} onPress={finishRoom} disabled={isWorking}>
@@ -708,9 +756,9 @@ export default function CircleRoomScreen() {
 
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>People here</Text>
-        <Text style={styles.sectionCopy}>Refresh room when you want the latest updates.</Text>
+        <Text style={styles.sectionCopy}>{activeCountText}. Updates appear as people check in.</Text>
         <View style={styles.participantStack}>
-          {participants.length > 0 ? participants.map((participant) => {
+          {activeParticipants.length > 0 ? activeParticipants.map((participant) => {
             const isSelf = participant.user_id === user?.id;
             return (
               <View key={participant.id} style={styles.participantCard}>
@@ -728,6 +776,25 @@ export default function CircleRoomScreen() {
               <Text style={styles.participantCommitment}>Participants will appear here.</Text>
             </View>
           )}
+          {leftParticipants.length > 0 ? (
+            <>
+              <Text style={styles.leftGroupLabel}>Left the room</Text>
+              {leftParticipants.map((participant) => {
+                const isSelf = participant.user_id === user?.id;
+                return (
+                  <View key={participant.id} style={[styles.participantCard, styles.participantCardLeft]}>
+                    <View style={styles.participantText}>
+                      <Text style={styles.participantName}>
+                        {isSelf ? 'You' : participant.display_name || 'Someone'}
+                      </Text>
+                      <Text style={styles.participantCommitment}>Left the room</Text>
+                    </View>
+                    <Text style={styles.participantStatus}>{statusLabel(participant.status)}</Text>
+                  </View>
+                );
+              })}
+            </>
+          ) : null}
         </View>
       </View>
 
@@ -800,6 +867,13 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 20,
     marginBottom: 22,
+  },
+  presenceLine: {
+    color: UI.blue,
+    fontSize: 12,
+    fontWeight: '800',
+    marginTop: -12,
+    marginBottom: 18,
   },
   section: {
     borderRadius: 20,
@@ -929,6 +1003,28 @@ const styles = StyleSheet.create({
     fontWeight: '300',
     letterSpacing: 1,
   },
+  pulseButton: {
+    alignSelf: 'flex-start',
+    minHeight: 38,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: 'rgba(134, 183, 255, 0.32)',
+    backgroundColor: 'rgba(134, 183, 255, 0.08)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    paddingHorizontal: 13,
+  },
+  pulseButtonActive: {
+    borderColor: 'rgba(134, 183, 255, 0.54)',
+    backgroundColor: 'rgba(134, 183, 255, 0.15)',
+  },
+  pulseButtonText: {
+    color: UI.blue,
+    fontSize: 12,
+    fontWeight: '800',
+  },
   commitmentCard: {
     borderRadius: 16,
     borderWidth: 1,
@@ -1054,6 +1150,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
+  },
+  participantCardLeft: {
+    opacity: 0.62,
+  },
+  leftGroupLabel: {
+    color: UI.faint,
+    fontSize: 10,
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+    marginTop: 8,
   },
   participantText: {
     flex: 1,

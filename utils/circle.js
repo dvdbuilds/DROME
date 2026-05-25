@@ -124,6 +124,28 @@ function isDoneParticipant(participant) {
   return participant?.status === 'done' || String(participant?.completed_checkin ?? '').toLowerCase() === 'completed';
 }
 
+function latestTimestamp(participant) {
+  const updatedAt = new Date(participant?.updated_at ?? participant?.joined_at ?? participant?.created_at ?? 0).getTime();
+  return Number.isFinite(updatedAt) ? updatedAt : 0;
+}
+
+function dedupeParticipantsByUser(list) {
+  const byKey = new Map();
+  (Array.isArray(list) ? list : []).forEach((participant) => {
+    const key = participant?.user_id || participant?.id;
+    if (!key) return;
+    const existing = byKey.get(key);
+    if (!existing || latestTimestamp(participant) >= latestTimestamp(existing)) {
+      byKey.set(key, participant);
+    }
+  });
+  return Array.from(byKey.values());
+}
+
+function activeParticipantCount(list) {
+  return dedupeParticipantsByUser(list).filter((participant) => participant.status !== 'left').length;
+}
+
 function participantCountBucket(count) {
   const number = Number(count ?? 0);
   if (number <= 0) return '0';
@@ -348,8 +370,8 @@ export async function joinPublicCircleRoom(roomType) {
       continue;
     }
 
-    const participants = await getCircleParticipants(candidate.id);
-    const activeCount = participants.filter((participant) => participant.status !== 'left').length;
+    const participants = dedupeParticipantsByUser(await getCircleParticipants(candidate.id));
+    const activeCount = activeParticipantCount(participants);
     const existingParticipant = participants.find((participant) => participant.user_id === user.id);
     const nextActiveCount = activeCount + (existingParticipant?.status && existingParticipant.status !== 'left' ? 0 : 1);
     if (nextActiveCount > config.maxParticipants) {
@@ -445,14 +467,7 @@ export async function getPublicCircleRoomCounts() {
       if (!room.started_at || elapsedMinutes >= durationMinutes) continue;
     }
 
-    const participants = await getCircleParticipants(room.id);
-    const uniqueActiveParticipants = new Set(
-      participants
-        .filter((participant) => participant.status !== 'left')
-        .map((participant) => participant.user_id || participant.id)
-        .filter(Boolean),
-    );
-    const activeCount = uniqueActiveParticipants.size;
+    const activeCount = activeParticipantCount(await getCircleParticipants(room.id));
     if (activeCount <= 0) continue;
 
     counts[room.room_type].roomCount += 1;
@@ -720,8 +735,8 @@ export async function completeCircleRoom(roomId) {
 export async function getCircleReceipt(roomId) {
   const user = await getCurrentUser();
   const [room, participants] = await Promise.all([getCircleRoom(roomId), getCircleParticipants(roomId)]);
-  const participant = participants.find((item) => item.user_id === user.id) ?? null;
-  const safeParticipants = Array.isArray(participants) ? participants : [];
+  const safeParticipants = dedupeParticipantsByUser(participants);
+  const participant = safeParticipants.find((item) => item.user_id === user.id) ?? null;
   const participantCount = safeParticipants.length;
   const activeOrJoinedCount = safeParticipants.filter((item) => item.status !== 'left').length;
   const doneCount = safeParticipants.filter(isDoneParticipant).length;

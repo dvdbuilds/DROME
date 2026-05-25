@@ -1,7 +1,7 @@
 import { Feather } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -72,6 +72,8 @@ export default function CircleScreen() {
   const [isWorking, setIsWorking] = useState(false);
   const [publicCounts, setPublicCounts] = useState(DEFAULT_PUBLIC_COUNTS);
   const [isCheckingRooms, setIsCheckingRooms] = useState(false);
+  const isCircleFocusedRef = useRef(false);
+  const publicCountsRequestRef = useRef(0);
 
   const canCreate = useMemo(() => roomName.trim().length > 0, [roomName]);
 
@@ -104,27 +106,42 @@ export default function CircleScreen() {
   );
 
   const loadPublicCounts = useCallback(async () => {
-    setIsCheckingRooms(true);
+    const requestId = publicCountsRequestRef.current + 1;
+    publicCountsRequestRef.current = requestId;
+    if (isCircleFocusedRef.current) {
+      setIsCheckingRooms(true);
+    }
     try {
       const counts = await getPublicCircleRoomCounts();
-      setPublicCounts({ ...DEFAULT_PUBLIC_COUNTS, ...counts });
+      if (isCircleFocusedRef.current && publicCountsRequestRef.current === requestId) {
+        setPublicCounts({ ...DEFAULT_PUBLIC_COUNTS, ...counts });
+      }
     } catch (error) {
       if (__DEV__) {
         console.warn('[circle-public-counts] error', { message: error?.message });
       }
-      setPublicCounts(DEFAULT_PUBLIC_COUNTS);
+      if (isCircleFocusedRef.current && publicCountsRequestRef.current === requestId) {
+        setPublicCounts(DEFAULT_PUBLIC_COUNTS);
+      }
     } finally {
-      setIsCheckingRooms(false);
+      if (isCircleFocusedRef.current && publicCountsRequestRef.current === requestId) {
+        setIsCheckingRooms(false);
+      }
     }
   }, []);
 
   useFocusEffect(
     useCallback(() => {
+      isCircleFocusedRef.current = true;
       void loadPublicCounts();
       const interval = setInterval(() => {
         void loadPublicCounts();
       }, 45000);
-      return () => clearInterval(interval);
+      return () => {
+        isCircleFocusedRef.current = false;
+        publicCountsRequestRef.current += 1;
+        clearInterval(interval);
+      };
     }, [loadPublicCounts]),
   );
 

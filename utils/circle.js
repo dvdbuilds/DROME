@@ -133,6 +133,22 @@ function participantCountBucket(count) {
   return '11_plus';
 }
 
+function publicCountAnalyticsBucket(count) {
+  const number = Number(count ?? 0);
+  if (number <= 0) return '0';
+  if (number === 1) return '1';
+  if (number <= 5) return '2_5';
+  if (number <= 10) return '6_10';
+  return '10_plus';
+}
+
+function publicCountLabel(count) {
+  const number = Number(count ?? 0);
+  if (number <= 0) return 'Quiet room';
+  if (number === 1) return '1 person here';
+  return `${number} people here`;
+}
+
 function minutesSince(value, now = Date.now()) {
   const timestamp = new Date(value ?? 0).getTime();
   if (!Number.isFinite(timestamp) || timestamp <= 0) return Infinity;
@@ -385,6 +401,83 @@ export async function joinPublicCircleRoom(roomType) {
     source: 'public_room',
   });
   return room;
+}
+
+export async function getPublicCircleRoomCounts() {
+  await ensureOnline();
+  const { data: candidates, error } = await supabase
+    .from('circle_rooms')
+    .select(ROOM_COLUMNS)
+    .eq('visibility', 'public')
+    .in('room_type', Object.keys(ROOM_PRESETS))
+    .in('status', ['waiting', 'active'])
+    .order('created_at', { ascending: true })
+    .limit(60);
+
+  if (error) {
+    if (__DEV__) {
+      console.warn('[circle-public-counts] error', { code: error.code, message: error.message });
+    }
+    throw error;
+  }
+
+  const counts = Object.keys(ROOM_PRESETS).reduce((acc, roomType) => {
+    acc[roomType] = {
+      activeCount: 0,
+      roomCount: 0,
+      label: 'Quiet room',
+    };
+    return acc;
+  }, {});
+
+  const now = Date.now();
+  for (const room of Array.isArray(candidates) ? candidates : []) {
+    const config = PUBLIC_MATCHING_CONFIG[room.room_type];
+    const preset = ROOM_PRESETS[room.room_type];
+    if (!config || !preset) continue;
+
+    if (room.status === 'waiting') {
+      const waitingAge = minutesSince(room.created_at, now);
+      if (waitingAge > config.waitingRoomAgeLimitMinutes) continue;
+    } else if (room.status === 'active') {
+      const elapsedMinutes = minutesSince(room.started_at, now);
+      const durationMinutes = Number(room.duration_minutes ?? preset.durationMinutes);
+      if (!room.started_at || elapsedMinutes >= durationMinutes) continue;
+    }
+
+    const participants = await getCircleParticipants(room.id);
+    const uniqueActiveParticipants = new Set(
+      participants
+        .filter((participant) => participant.status !== 'left')
+        .map((participant) => participant.user_id || participant.id)
+        .filter(Boolean),
+    );
+    const activeCount = uniqueActiveParticipants.size;
+    if (activeCount <= 0) continue;
+
+    counts[room.room_type].roomCount += 1;
+    counts[room.room_type].activeCount += activeCount;
+  }
+
+  Object.keys(counts).forEach((roomType) => {
+    counts[roomType].label = publicCountLabel(counts[roomType].activeCount);
+  });
+
+  if (__DEV__) {
+    console.log('[circle-public-counts] loaded', {
+      study_sprint: counts.study_sprint.activeCount,
+      deep_work: counts.deep_work.activeCount,
+      night_grind: counts.night_grind.activeCount,
+    });
+  }
+
+  trackEvent('circle_public_counts_loaded', {
+    study_sprint_bucket: publicCountAnalyticsBucket(counts.study_sprint.activeCount),
+    deep_work_bucket: publicCountAnalyticsBucket(counts.deep_work.activeCount),
+    night_grind_bucket: publicCountAnalyticsBucket(counts.night_grind.activeCount),
+  });
+
+  return counts;
 }
 
 export async function getCircleRoom(roomId) {

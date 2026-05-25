@@ -9,6 +9,7 @@ import { useAuth } from '@/utils/AuthContext';
 import { trackEvent } from '@/utils/analytics';
 import {
   createCircleRoom,
+  getPublicCircleRoomCounts,
   joinCircleRoomByCode,
   joinPublicCircleRoom,
 } from '@/utils/circle';
@@ -49,6 +50,11 @@ const PUBLIC_ROOMS = [
 ];
 
 const DURATION_OPTIONS = [25, 45, 60];
+const DEFAULT_PUBLIC_COUNTS = {
+  study_sprint: { activeCount: 0, roomCount: 0, label: 'Quiet room' },
+  deep_work: { activeCount: 0, roomCount: 0, label: 'Quiet room' },
+  night_grind: { activeCount: 0, roomCount: 0, label: 'Quiet room' },
+};
 
 function normalizeInviteCode(value) {
   return String(value ?? '').trim().toUpperCase().replace(/[\s-]+/g, '').replace(/[^A-Z0-9]/g, '');
@@ -64,6 +70,8 @@ export default function CircleScreen() {
   const [inviteCode, setInviteCode] = useState('');
   const [message, setMessage] = useState(null);
   const [isWorking, setIsWorking] = useState(false);
+  const [publicCounts, setPublicCounts] = useState(DEFAULT_PUBLIC_COUNTS);
+  const [isCheckingRooms, setIsCheckingRooms] = useState(false);
 
   const canCreate = useMemo(() => roomName.trim().length > 0, [roomName]);
 
@@ -93,6 +101,31 @@ export default function CircleScreen() {
         cancelled = true;
       };
     }, [router]),
+  );
+
+  const loadPublicCounts = useCallback(async () => {
+    setIsCheckingRooms(true);
+    try {
+      const counts = await getPublicCircleRoomCounts();
+      setPublicCounts({ ...DEFAULT_PUBLIC_COUNTS, ...counts });
+    } catch (error) {
+      if (__DEV__) {
+        console.warn('[circle-public-counts] error', { message: error?.message });
+      }
+      setPublicCounts(DEFAULT_PUBLIC_COUNTS);
+    } finally {
+      setIsCheckingRooms(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadPublicCounts();
+      const interval = setInterval(() => {
+        void loadPublicCounts();
+      }, 45000);
+      return () => clearInterval(interval);
+    }, [loadPublicCounts]),
   );
 
   async function openCreateMode() {
@@ -125,6 +158,7 @@ export default function CircleScreen() {
     try {
       const room = await joinPublicCircleRoom(roomType);
       router.push({ pathname: '/circle-room', params: { roomId: room.id } });
+      void loadPublicCounts();
     } catch (error) {
       if (__DEV__) {
         console.warn('[circle] public room open failed', { code: error?.code, message: error?.message });
@@ -209,7 +243,7 @@ export default function CircleScreen() {
 
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Public Rooms</Text>
-        <Text style={styles.sectionCopy}>Join a quiet room with people locking in now.</Text>
+        <Text style={styles.sectionCopy}>{isCheckingRooms ? 'Checking rooms...' : 'Join a quiet room with people locking in now.'}</Text>
         <View style={styles.cardStack}>
           {PUBLIC_ROOMS.map((room) => (
             <Pressable
@@ -220,11 +254,12 @@ export default function CircleScreen() {
               <View style={styles.roomCardTop}>
                 <View>
                   <Text style={styles.roomTitle}>{room.title}</Text>
-                  <Text style={styles.roomMeta}>{room.duration} - Quiet room</Text>
+                  <Text style={styles.roomMeta}>{room.duration}</Text>
                 </View>
                 <Feather name="arrow-right" size={18} color={UI.blue} />
               </View>
               <Text style={styles.roomCopy}>{room.copy}</Text>
+              <Text style={styles.roomCount}>{publicCounts[room.roomType]?.label ?? 'Quiet room'}</Text>
               <Text style={styles.roomAction}>Join room</Text>
             </Pressable>
           ))}
@@ -415,6 +450,12 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 17,
     marginTop: 12,
+  },
+  roomCount: {
+    color: UI.text,
+    fontSize: 12,
+    fontWeight: '800',
+    marginTop: 10,
   },
   roomAction: {
     color: UI.blue,

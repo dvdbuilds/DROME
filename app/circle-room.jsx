@@ -133,6 +133,106 @@ function presenceCountLabel(count) {
   return `${count} people here`;
 }
 
+function roomTypeLabel(value) {
+  if (value === 'study_sprint') return 'Study Sprint';
+  if (value === 'deep_work') return 'Deep Work';
+  if (value === 'night_grind') return 'Night Grind';
+  return 'Private CIRCLE';
+}
+
+function formatReceiptDate(value) {
+  const timestamp = value ? new Date(value).getTime() : Date.now();
+  const date = new Date(Number.isFinite(timestamp) ? timestamp : Date.now());
+  return date.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+function buildReceiptSummary(receipt, room) {
+  const sourceRoom = receipt?.room ?? room ?? {};
+  const title = receipt?.room_title ?? sourceRoom?.title ?? 'CIRCLE';
+  const duration = Number(receipt?.room_duration_minutes ?? sourceRoom?.duration_minutes ?? 0);
+  const people = Number(receipt?.participant_count ?? receipt?.people_joined ?? 0);
+  const done = Number(receipt?.done_count ?? receipt?.people_done ?? 0);
+  const totalMinutes = Number(receipt?.total_locked_minutes ?? 0);
+  const checkin = receipt?.current_user_checkin ?? receipt?.participant?.completed_checkin ?? 'Made progress';
+
+  return [
+    'CIRCLE complete on DROME',
+    '',
+    title,
+    `${duration} min lock-in`,
+    `${people} people showed up`,
+    `${done} marked Done`,
+    `${totalMinutes} total minutes locked in`,
+    '',
+    `I checked in: ${checkin}`,
+  ].join('\n');
+}
+
+function CircleReceiptCard({ receipt, room, participant }) {
+  const sourceRoom = receipt?.room ?? room ?? {};
+  const title = receipt?.room_title ?? sourceRoom?.title ?? 'CIRCLE';
+  const typeLabel = roomTypeLabel(receipt?.room_type ?? sourceRoom?.room_type);
+  const duration = Number(receipt?.room_duration_minutes ?? sourceRoom?.duration_minutes ?? 0);
+  const people = Number(receipt?.participant_count ?? receipt?.people_joined ?? 0);
+  const done = Number(receipt?.done_count ?? receipt?.people_done ?? 0);
+  const totalMinutes = Number(receipt?.total_locked_minutes ?? 0);
+  const checkin = receipt?.current_user_checkin ?? participant?.completed_checkin ?? 'Made progress';
+  const lockedMinutes = Number(receipt?.current_user_locked_minutes ?? participant?.locked_minutes ?? 0);
+  const endedAt = sourceRoom?.ended_at ?? sourceRoom?.updated_at ?? new Date().toISOString();
+
+  return (
+    <View style={styles.shareReceiptCard}>
+      <View style={styles.shareReceiptGlow} pointerEvents="none" />
+      <View style={styles.shareReceiptHeader}>
+        <View>
+          <Text style={styles.shareReceiptKicker}>DROME CIRCLE</Text>
+          <Text style={styles.shareReceiptTitle}>CIRCLE complete.</Text>
+          <Text style={styles.shareReceiptSubtitle}>Proof of showing up.</Text>
+        </View>
+        <View style={styles.shareReceiptMark}>
+          <Feather name="check" size={18} color="#08111F" />
+        </View>
+      </View>
+
+      <View style={styles.shareReceiptRoom}>
+        <Text style={styles.shareReceiptRoomTitle}>{title}</Text>
+        <Text style={styles.shareReceiptMeta}>{typeLabel} - {formatReceiptDate(endedAt)}</Text>
+      </View>
+
+      <View style={styles.shareReceiptStats}>
+        <View style={styles.shareReceiptStat}>
+          <Text style={styles.shareReceiptStatValue}>{duration}</Text>
+          <Text style={styles.shareReceiptStatLabel}>min lock-in</Text>
+        </View>
+        <View style={styles.shareReceiptStat}>
+          <Text style={styles.shareReceiptStatValue}>{people}</Text>
+          <Text style={styles.shareReceiptStatLabel}>showed up</Text>
+        </View>
+        <View style={styles.shareReceiptStat}>
+          <Text style={styles.shareReceiptStatValue}>{done}</Text>
+          <Text style={styles.shareReceiptStatLabel}>marked Done</Text>
+        </View>
+      </View>
+
+      <View style={styles.totalLockedRow}>
+        <Text style={styles.totalLockedValue}>{totalMinutes}</Text>
+        <Text style={styles.totalLockedLabel}>total minutes locked in</Text>
+      </View>
+
+      <View style={styles.shareReceiptYou}>
+        <Text style={styles.shareReceiptYouLabel}>You</Text>
+        <Text style={styles.shareReceiptYouText}>{checkin} - {lockedMinutes} min</Text>
+      </View>
+
+      <Text style={styles.poweredBy}>Powered by DROME</Text>
+    </View>
+  );
+}
+
 export default function CircleRoomScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -150,6 +250,7 @@ export default function CircleRoomScreen() {
   const [isWorking, setIsWorking] = useState(false);
   const [receipt, setReceipt] = useState(null);
   const [copyStatus, setCopyStatus] = useState('');
+  const [receiptShareStatus, setReceiptShareStatus] = useState('');
   const [now, setNow] = useState(Date.now());
   const editingCommitmentRef = useRef(false);
   const realtimeRefreshRef = useRef(null);
@@ -480,12 +581,83 @@ export default function CircleRoomScreen() {
     }
   }
 
+  async function shareReceipt() {
+    if (isWorking) return;
+    const receiptToShare = receipt ?? {
+      room,
+      participant: currentParticipant,
+      people_joined: participants.length,
+      people_done: participants.filter((item) => item.status === 'done' || item.completed_checkin === 'Completed').length,
+      total_locked_minutes: participants.reduce((sum, item) => sum + Number(item?.locked_minutes ?? 0), 0),
+      current_user_checkin: currentParticipant?.completed_checkin ?? 'Made progress',
+      current_user_locked_minutes: Number(currentParticipant?.locked_minutes ?? 0),
+      room_duration_minutes: Number(room?.duration_minutes ?? 0),
+      room_title: room?.title ?? 'CIRCLE',
+      room_type: room?.room_type ?? 'private',
+      visibility: room?.visibility ?? 'private',
+    };
+    setIsWorking(true);
+    setReceiptShareStatus('');
+    try {
+      const result = await Share.share({ message: buildReceiptSummary(receiptToShare, room) });
+      if (result?.action !== Share.dismissedAction) {
+        trackEvent('circle_receipt_shared', {
+          room_type: receiptToShare?.room_type ?? room?.room_type ?? 'unknown',
+          visibility: receiptToShare?.visibility ?? room?.visibility ?? 'unknown',
+          share_type: 'text',
+        });
+      }
+    } catch (error) {
+      if (__DEV__) {
+        console.warn('[circle] receipt share skipped', error?.message ?? error);
+      }
+      setReceiptShareStatus('Could not open share sheet.');
+    } finally {
+      setIsWorking(false);
+    }
+  }
+
+  async function copyReceiptSummary() {
+    if (isWorking) return;
+    const receiptToCopy = receipt ?? {
+      room,
+      participant: currentParticipant,
+      people_joined: participants.length,
+      people_done: participants.filter((item) => item.status === 'done' || item.completed_checkin === 'Completed').length,
+      total_locked_minutes: participants.reduce((sum, item) => sum + Number(item?.locked_minutes ?? 0), 0),
+      current_user_checkin: currentParticipant?.completed_checkin ?? 'Made progress',
+      current_user_locked_minutes: Number(currentParticipant?.locked_minutes ?? 0),
+      room_duration_minutes: Number(room?.duration_minutes ?? 0),
+      room_title: room?.title ?? 'CIRCLE',
+      room_type: room?.room_type ?? 'private',
+      visibility: room?.visibility ?? 'private',
+    };
+    try {
+      await Clipboard.setStringAsync(buildReceiptSummary(receiptToCopy, room));
+      setReceiptShareStatus('Summary copied.');
+      trackEvent('circle_receipt_shared', {
+        room_type: receiptToCopy?.room_type ?? room?.room_type ?? 'unknown',
+        visibility: receiptToCopy?.visibility ?? room?.visibility ?? 'unknown',
+        share_type: 'copy',
+      });
+    } catch (error) {
+      if (__DEV__) {
+        console.warn('[circle] receipt copy skipped', error?.message ?? error);
+      }
+      setReceiptShareStatus('Copy unavailable right now.');
+    }
+  }
+
   function renderReceipt() {
     const participant = receipt?.participant ?? currentParticipant;
-    const peopleJoined = receipt?.people_joined ?? participants.length;
-    const peopleDone = receipt?.people_done ?? participants.filter((item) => item.status === 'done').length;
+    const peopleJoined = receipt?.participant_count ?? receipt?.people_joined ?? participants.length;
+    const peopleDone =
+      receipt?.done_count ??
+      receipt?.people_done ??
+      participants.filter((item) => item.status === 'done' || item.completed_checkin === 'Completed').length;
     const checkin = participant?.completed_checkin || 'Made progress';
     const lockedMinutes = Number(participant?.locked_minutes ?? 0);
+    const totalLockedMinutes = Number(receipt?.total_locked_minutes ?? participants.reduce((sum, item) => sum + Number(item?.locked_minutes ?? 0), 0));
 
     return (
       <ScrollView
@@ -493,10 +665,7 @@ export default function CircleRoomScreen() {
         contentContainerStyle={[styles.content, { paddingTop: insets.top + 28, paddingBottom: insets.bottom + 34 }]}
         showsVerticalScrollIndicator={false}>
         <Text style={styles.kicker}>CIRCLE Receipt</Text>
-        <Text style={styles.title}>CIRCLE complete.</Text>
-        <Text style={styles.subtitle}>
-          {room?.duration_minutes ?? receipt?.room?.duration_minutes ?? 0} min lock-in - {peopleJoined} people showed up - {peopleDone} marked Done
-        </Text>
+        <CircleReceiptCard receipt={receipt} room={room} participant={participant} />
 
         <View style={styles.receiptGrid}>
           <View style={styles.receiptCard}>
@@ -512,6 +681,10 @@ export default function CircleRoomScreen() {
             <Text style={styles.cardValue}>{peopleDone}</Text>
           </View>
           <View style={styles.receiptCard}>
+            <Text style={styles.cardLabel}>Total locked in</Text>
+            <Text style={styles.cardValue}>{totalLockedMinutes} min</Text>
+          </View>
+          <View style={styles.receiptCard}>
             <Text style={styles.cardLabel}>Your check-in</Text>
             <Text style={styles.cardValue}>{checkin}</Text>
           </View>
@@ -522,10 +695,17 @@ export default function CircleRoomScreen() {
             {peopleJoined} people showed up - {peopleDone} marked Done
           </Text>
           <Text style={styles.sectionCopy}>You made progress for {lockedMinutes} min.</Text>
-          <Text style={styles.sectionCopy}>Shareable CIRCLE receipts can come later. For now, this is your proof.</Text>
+          <Text style={styles.sectionCopy}>The share card keeps commitments, invite codes, and names private.</Text>
         </View>
 
         <View style={styles.bottomActions}>
+          <Pressable style={styles.primaryButton} onPress={shareReceipt} disabled={isWorking}>
+            <Text style={styles.primaryText}>Share receipt</Text>
+          </Pressable>
+          <Pressable style={styles.secondaryButton} onPress={copyReceiptSummary} disabled={isWorking}>
+            <Text style={styles.secondaryText}>Copy summary</Text>
+          </Pressable>
+          {receiptShareStatus ? <Text style={styles.message}>{receiptShareStatus}</Text> : null}
           <Pressable style={styles.primaryButton} onPress={() => router.replace('/(app)')}>
             <Text style={styles.primaryText}>Done</Text>
           </Pressable>
@@ -1233,6 +1413,149 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 10,
     marginBottom: 14,
+  },
+  shareReceiptCard: {
+    position: 'relative',
+    overflow: 'hidden',
+    borderRadius: 26,
+    borderWidth: 1,
+    borderColor: 'rgba(134, 183, 255, 0.26)',
+    backgroundColor: 'rgba(11, 16, 25, 0.98)',
+    padding: 20,
+    marginBottom: 18,
+    gap: 18,
+  },
+  shareReceiptGlow: {
+    position: 'absolute',
+    top: -76,
+    right: -76,
+    width: 170,
+    height: 170,
+    borderRadius: 85,
+    backgroundColor: 'rgba(134, 183, 255, 0.14)',
+  },
+  shareReceiptHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 14,
+  },
+  shareReceiptKicker: {
+    color: UI.faint,
+    fontSize: 10,
+    textTransform: 'uppercase',
+    letterSpacing: 1.6,
+    marginBottom: 9,
+  },
+  shareReceiptTitle: {
+    color: UI.text,
+    fontSize: 28,
+    fontWeight: '800',
+  },
+  shareReceiptSubtitle: {
+    color: UI.muted,
+    fontSize: 13,
+    marginTop: 6,
+  },
+  shareReceiptMark: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: UI.cta,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  shareReceiptRoom: {
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: UI.border,
+    backgroundColor: 'rgba(255, 255, 255, 0.045)',
+    padding: 14,
+  },
+  shareReceiptRoomTitle: {
+    color: UI.text,
+    fontSize: 18,
+    fontWeight: '800',
+  },
+  shareReceiptMeta: {
+    color: UI.muted,
+    fontSize: 12,
+    marginTop: 6,
+  },
+  shareReceiptStats: {
+    flexDirection: 'row',
+    gap: 9,
+  },
+  shareReceiptStat: {
+    flex: 1,
+    minHeight: 86,
+    borderRadius: 17,
+    borderWidth: 1,
+    borderColor: UI.border,
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+    padding: 12,
+    justifyContent: 'space-between',
+  },
+  shareReceiptStatValue: {
+    color: UI.text,
+    fontSize: 24,
+    fontWeight: '800',
+  },
+  shareReceiptStatLabel: {
+    color: UI.muted,
+    fontSize: 11,
+    lineHeight: 15,
+  },
+  totalLockedRow: {
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: 'rgba(134, 183, 255, 0.28)',
+    backgroundColor: 'rgba(134, 183, 255, 0.1)',
+    padding: 14,
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  totalLockedValue: {
+    color: UI.text,
+    fontSize: 34,
+    fontWeight: '800',
+  },
+  totalLockedLabel: {
+    flex: 1,
+    color: UI.blue,
+    fontSize: 12,
+    fontWeight: '700',
+    textAlign: 'right',
+    marginBottom: 5,
+  },
+  shareReceiptYou: {
+    borderTopWidth: 1,
+    borderTopColor: UI.border,
+    paddingTop: 15,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  shareReceiptYouLabel: {
+    color: UI.faint,
+    fontSize: 11,
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+  },
+  shareReceiptYouText: {
+    color: UI.text,
+    fontSize: 13,
+    fontWeight: '800',
+    textAlign: 'right',
+  },
+  poweredBy: {
+    color: UI.faint,
+    fontSize: 11,
+    textAlign: 'center',
+    marginTop: 2,
   },
   receiptCard: {
     width: '48%',

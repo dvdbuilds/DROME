@@ -102,6 +102,10 @@ function normalizeCheckin(value) {
   return ['Completed', 'Made progress', 'Still working'].includes(String(value)) ? String(value) : 'Made progress';
 }
 
+function isDoneParticipant(participant) {
+  return participant?.status === 'done' || String(participant?.completed_checkin ?? '').toLowerCase() === 'completed';
+}
+
 function displayNameFromUser(user) {
   return (
     getDisplayNameFallback(user) ||
@@ -491,19 +495,38 @@ export async function getCircleReceipt(roomId) {
   const user = await getCurrentUser();
   const [room, participants] = await Promise.all([getCircleRoom(roomId), getCircleParticipants(roomId)]);
   const participant = participants.find((item) => item.user_id === user.id) ?? null;
-  const doneCount = participants.filter((item) => item.status === 'done').length;
+  const safeParticipants = Array.isArray(participants) ? participants : [];
+  const participantCount = safeParticipants.length;
+  const activeOrJoinedCount = safeParticipants.filter((item) => item.status !== 'left').length;
+  const doneCount = safeParticipants.filter(isDoneParticipant).length;
+  const totalLockedMinutes = safeParticipants.reduce((sum, item) => {
+    const minutes = Number(item?.locked_minutes ?? 0);
+    return sum + (Number.isFinite(minutes) && minutes > 0 ? minutes : 0);
+  }, 0);
+  const currentUserCheckin = participant?.completed_checkin ?? 'Made progress';
+  const currentUserLockedMinutes = Number(participant?.locked_minutes ?? 0);
   trackEvent('circle_receipt_viewed', {
     room_type: room?.room_type ?? 'unknown',
     status: participant?.status ?? 'unknown',
-    people_joined: participants.length,
+    people_joined: participantCount,
     people_done: doneCount,
   });
   return {
     room,
     participant,
-    participants,
-    people_joined: participants.length,
+    participants: safeParticipants,
+    people_joined: participantCount,
     people_done: doneCount,
+    participant_count: participantCount,
+    active_or_joined_count: activeOrJoinedCount,
+    done_count: doneCount,
+    total_locked_minutes: totalLockedMinutes,
+    current_user_checkin: currentUserCheckin,
+    current_user_locked_minutes: Number.isFinite(currentUserLockedMinutes) ? Math.max(0, currentUserLockedMinutes) : 0,
+    room_duration_minutes: Number(room?.duration_minutes ?? 0),
+    room_title: room?.title ?? 'CIRCLE',
+    room_type: room?.room_type ?? 'private',
+    visibility: room?.visibility ?? 'private',
   };
 }
 

@@ -280,6 +280,14 @@ export default function CircleRoomScreen() {
       ? 'Share your code to bring someone in.'
       : 'Everyone can add a commitment before the room starts.';
 
+  function goBackSafely() {
+    if (typeof router.canGoBack === 'function' && router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/circle');
+    }
+  }
+
   useEffect(() => {
     if (room?.status !== 'active') return undefined;
     const interval = setInterval(() => setNow(Date.now()), 1000);
@@ -732,7 +740,7 @@ export default function CircleRoomScreen() {
       keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={false}>
       <View style={styles.headerRow}>
-        <Pressable style={styles.iconButton} onPress={() => router.back()}>
+        <Pressable style={styles.iconButton} onPress={goBackSafely}>
           <Feather name="arrow-left" size={18} color={UI.text} />
         </Pressable>
         {isWorking ? <ActivityIndicator color={UI.blue} /> : null}

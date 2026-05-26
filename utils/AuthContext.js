@@ -12,6 +12,7 @@ import {
   signUp,
 } from './auth';
 import { identifyUser, resetAnalytics } from './analytics';
+import { hasCompletedOnboarding } from './onboarding';
 import { ensureUserActivityRow, shouldShowReentry } from './reentry';
 import { supabase } from './supabase';
 
@@ -39,9 +40,19 @@ function useProtectedRoute(user, isLoading) {
 
       async function routeAuthenticatedUser() {
         try {
-          const showReentry = await shouldShowReentry(user.id);
+          const [onboardingComplete, showReentry] = await Promise.all([
+            hasCompletedOnboarding(),
+            shouldShowReentry(user.id),
+          ]);
 
           if (cancelled) {
+            return;
+          }
+
+          if (!onboardingComplete) {
+            if (!inOnboarding) {
+              router.replace('/(onboarding)');
+            }
             return;
           }
 

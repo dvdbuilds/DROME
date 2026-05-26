@@ -42,12 +42,12 @@ function initialDisplayNameFromUser(user) {
   );
 }
 
+export function getSuggestedDisplayName(user) {
+  return initialDisplayNameFromUser(user) ?? '';
+}
+
 export function getDisplayNameFallback(user) {
-  return (
-    normalizeDisplayName(user?.user_metadata?.full_name) ||
-    normalizeDisplayName(user?.user_metadata?.name) ||
-    'Someone'
-  );
+  return 'Someone';
 }
 
 export async function getCurrentUserProfile() {
@@ -80,7 +80,7 @@ export async function getOrCreateUserProfile() {
   const now = new Date().toISOString();
   const payload = {
     user_id: user.id,
-    display_name: initialDisplayNameFromUser(user),
+    display_name: null,
     username: null,
     avatar_url: null,
     created_at: now,
@@ -97,7 +97,7 @@ export async function getOrCreateUserProfile() {
   return created;
 }
 
-export async function updateUserProfile({ displayName, username = null, avatarUrl = null } = {}) {
+export async function updateUserProfile({ displayName = null, username = null, avatarUrl = null } = {}) {
   const user = await getCurrentUser();
   const normalizedName = normalizeDisplayName(displayName);
   if (!normalizedName) {

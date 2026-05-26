@@ -5,7 +5,8 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, 
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { trackEvent } from '@/utils/analytics';
-import { getOrCreateUserProfile, isValidDisplayName, updateUserProfile } from '@/utils/profile';
+import { getOrCreateUserProfile, getSuggestedDisplayName, isValidDisplayName, updateUserProfile } from '@/utils/profile';
+import { useAuth } from '@/utils/AuthContext';
 
 const UI = {
   bg: '#030508',
@@ -23,11 +24,20 @@ export default function ProfileSetupScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const params = useLocalSearchParams();
+  const { user } = useAuth();
   const returnTo = Array.isArray(params.returnTo) ? params.returnTo[0] : params.returnTo;
   const [displayName, setDisplayName] = useState('');
   const [message, setMessage] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
+
+  function goBackSafely() {
+    if (typeof router.canGoBack === 'function' && router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace(returnTo || '/(app)');
+    }
+  }
 
   useEffect(() => {
     let mounted = true;
@@ -36,7 +46,7 @@ export default function ProfileSetupScreen() {
       try {
         const profile = await getOrCreateUserProfile();
         if (!mounted) return;
-        setDisplayName(profile?.display_name ?? '');
+        setDisplayName(profile?.display_name ?? getSuggestedDisplayName(user));
       } catch {
         if (mounted) setMessage('Could not load your DROME name right now.');
       } finally {
@@ -47,7 +57,7 @@ export default function ProfileSetupScreen() {
     return () => {
       mounted = false;
     };
-  }, [returnTo]);
+  }, [returnTo, user]);
 
   async function saveName() {
     if (isSaving) return;
@@ -75,7 +85,7 @@ export default function ProfileSetupScreen() {
       keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={false}>
       <View style={styles.headerRow}>
-        <Pressable style={styles.iconButton} onPress={() => router.back()}>
+        <Pressable style={styles.iconButton} onPress={goBackSafely}>
           <Feather name="arrow-left" size={18} color={UI.text} />
         </Pressable>
         {isLoading || isSaving ? <ActivityIndicator color={UI.blue} /> : null}

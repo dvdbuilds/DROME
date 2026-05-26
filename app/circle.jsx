@@ -77,6 +77,14 @@ export default function CircleScreen() {
 
   const canCreate = useMemo(() => roomName.trim().length > 0, [roomName]);
 
+  function goBackSafely() {
+    if (typeof router.canGoBack === 'function' && router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/(app)');
+    }
+  }
+
   useEffect(() => {
     trackEvent('circle_opened');
   }, []);
@@ -248,7 +256,7 @@ export default function CircleScreen() {
       keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={false}>
       <View style={styles.headerRow}>
-        <Pressable style={styles.iconButton} onPress={() => router.back()}>
+        <Pressable style={styles.iconButton} onPress={goBackSafely}>
           <Feather name="arrow-left" size={18} color={UI.text} />
         </Pressable>
         {isWorking ? <ActivityIndicator color={UI.blue} /> : null}

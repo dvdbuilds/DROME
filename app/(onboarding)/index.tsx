@@ -1,4 +1,3 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Feather } from '@expo/vector-icons';
 import { useFonts } from 'expo-font';
 import { useRouter } from 'expo-router';
@@ -24,8 +23,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '@/utils/AuthContext';
 import { trackEvent, trackTaskCreated } from '@/utils/analytics';
 import {
+  clearOnboardingFirstTaskDraft,
+  getOnboardingFirstTaskDraft,
   hasCompletedOnboarding,
   markOnboardingCompleted,
+  setOnboardingFirstRhythmDraft,
+  setOnboardingFirstTaskDraft,
+  setOnboardingDestination,
   setOnboardingIntent,
   setPreferredWorkTime,
 } from '@/utils/onboarding';
@@ -59,7 +63,18 @@ const TYPE = {
 };
 
 type AuthMode = 'login' | 'signup';
-type OnboardingStep = 'hook' | 'name' | 'explainer' | 'intent' | 'first_action' | 'work_time' | 'notifications';
+type OnboardingStep =
+  | 'hook'
+  | 'explainer'
+  | 'intent'
+  | 'first_action'
+  | 'task_preview'
+  | 'rhythm_preview'
+  | 'circle_preview'
+  | 'auth'
+  | 'name'
+  | 'work_time'
+  | 'notifications';
 type Intent = 'tasks' | 'routines' | 'people' | 'explore';
 
 const INTENTS: { value: Intent; title: string; copy: string }[] = [
@@ -86,8 +101,6 @@ const INTENTS: { value: Intent; title: string; copy: string }[] = [
 ];
 
 const WORK_TIMES = ['Morning', 'Afternoon', 'Evening', 'Night'];
-const RHYTHM_DRAFT_KEY = 'onboarding_rhythm_draft';
-
 function destinationForIntent(intent: Intent) {
   if (intent === 'routines') return '/(app)/rhythms';
   if (intent === 'people') return '/circle';
@@ -117,6 +130,33 @@ function taskPayloadFromText(value: string) {
   };
 }
 
+function cleanPreviewTitle(value: string) {
+  const text = value.replace(/\s+/g, ' ').trim();
+  if (!text) return 'One small thing';
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function rhythmPreviewFromText(value: string) {
+  const text = value.replace(/\s+/g, ' ').trim();
+  const normalized = text.toLowerCase();
+  const title = text
+    .replace(/\b(every|daily|weekly|monthly|nightly|morning|afternoon|evening|night)\b/gi, '')
+    .replace(/\b\d+\s*(x|times)\s*(a|per)?\s*week\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const frequencyMatch = normalized.match(/\b(\d+)\s*(x|times)\s*(a|per)?\s*week\b/);
+  const cadence = frequencyMatch
+    ? `${frequencyMatch[1]}x/week`
+    : /\bevery\s+(morning|afternoon|evening|night|day)\b/.test(normalized) || /\bdaily\b/.test(normalized)
+      ? 'Daily'
+      : 'Rhythm draft';
+
+  return {
+    title: cleanPreviewTitle(title || text || 'New rhythm'),
+    cadence,
+  };
+}
+
 export default function OnboardingIndex() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -129,7 +169,7 @@ export default function OnboardingIndex() {
     signInWithApple,
   } = useAuth();
 
-  const [mode, setMode] = useState<AuthMode>('login');
+  const [mode, setMode] = useState<AuthMode>('signup');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -145,6 +185,8 @@ export default function OnboardingIndex() {
   const [rhythmText, setRhythmText] = useState('');
   const [workTime, setWorkTime] = useState('');
   const [finalOnboardingDestination, setFinalOnboardingDestination] = useState('/(app)');
+  const [authTitle, setAuthTitle] = useState('Save your progress?');
+  const [authCopy, setAuthCopy] = useState('Create an account so DROME can keep your tasks, rhythms, Flow States, and CIRCLE rooms synced.');
   const [onboardingMessage, setOnboardingMessage] = useState<string | null>(null);
   const [savingOnboarding, setSavingOnboarding] = useState(false);
   const didTrackStartedRef = useRef(false);
@@ -162,6 +204,10 @@ export default function OnboardingIndex() {
     async function loadOnboardingState() {
       if (!user?.id) {
         if (mounted) {
+          if (!didTrackStartedRef.current) {
+            didTrackStartedRef.current = true;
+            trackEvent('onboarding_preauth_started');
+          }
           setCheckingOnboarding(false);
         }
         return;
@@ -177,7 +223,7 @@ export default function OnboardingIndex() {
 
         if (!didTrackStartedRef.current) {
           didTrackStartedRef.current = true;
-          trackEvent('onboarding_started');
+          trackEvent('onboarding_preauth_started', { authenticated: true });
         }
 
         try {
@@ -190,6 +236,12 @@ export default function OnboardingIndex() {
             setDromeName(getSuggestedDisplayName(user));
           }
         }
+        if (mounted && step === 'auth') {
+          setStep('name');
+        }
+        if (mounted && step === 'hook') {
+          setStep('name');
+        }
       } finally {
         if (mounted) {
           setCheckingOnboarding(false);
@@ -201,7 +253,13 @@ export default function OnboardingIndex() {
     return () => {
       mounted = false;
     };
-  }, [router, user]);
+  }, [router, step, user]);
+
+  useEffect(() => {
+    if (step === 'auth') {
+      trackEvent('onboarding_auth_prompt_viewed', { intent });
+    }
+  }, [intent, step]);
 
   const stylesThemed = useMemo(
     () =>
@@ -488,8 +546,50 @@ export default function OnboardingIndex() {
     setStep(nextStep);
   }, []);
 
+  async function setFinalDestination(destination: string) {
+    setFinalOnboardingDestination(destination);
+    await setOnboardingDestination(destination);
+  }
+
+  async function returnToIntentSelection() {
+    setOnboardingMessage(null);
+    setFinalOnboardingDestination('/(app)');
+    await setOnboardingDestination('/(app)');
+    goNext('intent');
+  }
+
+  function openAuthGate(title = 'Save your progress?', copy = 'Create an account so DROME can keep your tasks, rhythms, Flow States, and CIRCLE rooms synced.') {
+    setAuthTitle(title);
+    setAuthCopy(copy);
+    setMessage(null);
+    goNext(user?.id ? 'name' : 'auth');
+  }
+
+  async function savePendingFirstTaskAfterAuth() {
+    if (!user?.id) return;
+    const draft = (await getOnboardingFirstTaskDraft()).trim();
+    if (!draft) return;
+
+    const payload = taskPayloadFromText(draft);
+    await createTasksFromDrafts([payload], { userId: user.id, source: 'onboarding_first_task' });
+    trackTaskCreated(user.id, payload);
+    trackEvent('onboarding_first_task_saved', {
+      has_estimated_minutes: Boolean(payload.estimated_minutes),
+      preferred_time: payload.preferred_time,
+      category: payload.category,
+    });
+    await clearOnboardingFirstTaskDraft();
+  }
+
   async function completeOnboarding(destination = destinationForIntent(intent)) {
     const finalDestination = destination || finalOnboardingDestination || '/(app)';
+    try {
+      await savePendingFirstTaskAfterAuth();
+    } catch (error) {
+      if (__DEV__) {
+        console.warn('[onboarding] first task save skipped:', error instanceof Error ? error.message : error);
+      }
+    }
     await markOnboardingCompleted();
     trackEvent('onboarding_completed', { intent, destination: finalDestination });
     router.replace(finalDestination as never);
@@ -527,7 +627,10 @@ export default function OnboardingIndex() {
     const data = result.data as { session?: unknown; user?: unknown } | null;
     if (mode === 'signup' && !data?.session && data?.user) {
       setMessage('Check your email to confirm your account, then log in.');
+      return;
     }
+    trackEvent('onboarding_auth_completed', { method: 'email', mode });
+    setMessage(null);
   }
 
   async function onSocial(provider: 'google' | 'apple') {
@@ -541,7 +644,9 @@ export default function OnboardingIndex() {
     if (!result.ok) {
       if (__DEV__) console.log(`[auth] ${provider} error:`, result.message);
       setMessage(result.message || 'Could not continue right now.');
+      return;
     }
+    trackEvent('onboarding_auth_completed', { method: provider });
   }
 
   async function saveName() {
@@ -557,7 +662,7 @@ export default function OnboardingIndex() {
     try {
       await updateUserProfile({ displayName: name });
       trackEvent('onboarding_name_saved', { has_display_name: true });
-      goNext('explainer');
+      goNext('work_time');
     } catch {
       setOnboardingMessage('Could not save your DROME name right now.');
     } finally {
@@ -567,49 +672,44 @@ export default function OnboardingIndex() {
 
   async function chooseIntent(nextIntent: Intent) {
     setIntent(nextIntent);
-    setFinalOnboardingDestination(destinationForIntent(nextIntent));
+    await setFinalDestination(destinationForIntent(nextIntent));
     await setOnboardingIntent(nextIntent);
     trackEvent('onboarding_intent_selected', { intent: nextIntent });
+    if (nextIntent === 'people') {
+      goNext('circle_preview');
+      return;
+    }
+    if (nextIntent === 'explore') {
+      await setFinalDestination('/(app)');
+      openAuthGate('Create an account to explore DROME', 'DROME saves your progress to your account so you can come back without losing the thread.');
+      return;
+    }
     goNext('first_action');
   }
 
   async function saveFirstTask() {
-    if (savingOnboarding) return;
     const title = firstTaskText.trim();
     if (!title) {
       setOnboardingMessage('Add one thing or skip for now.');
       return;
     }
-    if (!user?.id) {
-      setOnboardingMessage('Sign in again before saving this task.');
-      return;
-    }
-
-    setSavingOnboarding(true);
-    setOnboardingMessage(null);
-    const payload = taskPayloadFromText(title);
-    try {
-      await createTasksFromDrafts([payload], { userId: user.id, source: 'onboarding_first_task' });
-      trackTaskCreated(user.id, payload);
-      trackEvent('onboarding_first_task_saved', {
-        has_estimated_minutes: Boolean(payload.estimated_minutes),
-        preferred_time: payload.preferred_time,
-        category: payload.category,
-      });
-      setFinalOnboardingDestination('/(app)');
-      goNext('work_time');
-    } catch {
-      setOnboardingMessage('Could not save that task right now. You can skip and add it later.');
-    } finally {
-      setSavingOnboarding(false);
-    }
+    await setOnboardingFirstTaskDraft(title);
+    await setFinalDestination('/(app)');
+    trackEvent('onboarding_first_task_draft_saved', { has_text: true });
+    goNext('task_preview');
   }
 
   async function openRhythmSetup() {
-    await AsyncStorage.setItem(RHYTHM_DRAFT_KEY, rhythmText.trim());
-    trackEvent('onboarding_skipped_first_action', { intent: 'routines', routed_to: 'rhythms' });
-    setFinalOnboardingDestination('/(app)/rhythms');
-    goNext('work_time');
+    const draft = rhythmText.trim();
+    if (draft) {
+      await setOnboardingFirstRhythmDraft(draft);
+      trackEvent('onboarding_first_rhythm_draft_saved', { has_text: true });
+    } else {
+      setOnboardingMessage('Add one rhythm or go back.');
+      return;
+    }
+    await setFinalDestination('/(app)/rhythms');
+    goNext('rhythm_preview');
   }
 
   async function saveWorkTime(value: string) {
@@ -648,7 +748,7 @@ export default function OnboardingIndex() {
 
   const isSubmitDisabled = busy || socialBusy !== null;
 
-  if (!user) {
+  if (step === 'auth') {
     return (
       <KeyboardAvoidingView
         style={stylesThemed.root}
@@ -658,18 +758,12 @@ export default function OnboardingIndex() {
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}>
           <Text style={stylesThemed.wordmark}>DROME</Text>
-          <Text style={stylesThemed.heading}>
-            {mode === 'login' ? 'Welcome back.' : 'Create your account.'}
-          </Text>
-          <Text style={stylesThemed.copy}>
-            {mode === 'login'
-              ? 'Log in to continue your focus queue.'
-              : 'Start with a quiet place for what matters.'}
-          </Text>
+          <Text style={stylesThemed.heading}>{authTitle}</Text>
+          <Text style={stylesThemed.copy}>{authCopy}</Text>
 
           <View style={stylesThemed.card}>
             <View style={stylesThemed.toggle}>
-              {(['login', 'signup'] as AuthMode[]).map((item) => {
+              {(['signup', 'login'] as AuthMode[]).map((item) => {
                 const active = mode === item;
                 return (
                   <Pressable
@@ -681,7 +775,7 @@ export default function OnboardingIndex() {
                     }}
                     disabled={isSubmitDisabled}>
                     <Text style={[stylesThemed.toggleText, active && stylesThemed.toggleTextActive]}>
-                      {item === 'login' ? 'Log in' : 'Create account'}
+                      {item === 'login' ? 'Sign in' : 'Create account'}
                     </Text>
                   </Pressable>
                 );
@@ -689,6 +783,42 @@ export default function OnboardingIndex() {
             </View>
 
             {message ? <Text style={stylesThemed.banner}>{message}</Text> : null}
+
+            <Pressable
+              style={[stylesThemed.social, isSubmitDisabled && stylesThemed.socialDisabled]}
+              onPress={() => onSocial('google')}
+              disabled={isSubmitDisabled}>
+              {socialBusy === 'google' ? (
+                <ActivityIndicator color={UI.text} />
+              ) : (
+                <>
+                  <Feather name="chrome" size={16} color={UI.text} />
+                  <Text style={stylesThemed.socialText}>Continue with Google</Text>
+                </>
+              )}
+            </Pressable>
+
+            {Platform.OS === 'ios' ? (
+              <Pressable
+                style={[stylesThemed.social, isSubmitDisabled && stylesThemed.socialDisabled]}
+                onPress={() => onSocial('apple')}
+                disabled={isSubmitDisabled}>
+                {socialBusy === 'apple' ? (
+                  <ActivityIndicator color={UI.text} />
+                ) : (
+                  <>
+                    <Feather name="smartphone" size={16} color={UI.text} />
+                    <Text style={stylesThemed.socialText}>Continue with Apple</Text>
+                  </>
+                )}
+              </Pressable>
+            ) : null}
+
+            <View style={stylesThemed.divider}>
+              <View style={stylesThemed.line} />
+              <Text style={stylesThemed.dividerText}>email</Text>
+              <View style={stylesThemed.line} />
+            </View>
 
             <TextInput
               value={email}
@@ -732,46 +862,22 @@ export default function OnboardingIndex() {
                 <ActivityIndicator color="#07111E" />
               ) : (
                 <Text style={stylesThemed.primaryText}>
-                  {mode === 'login' ? 'Log in' : 'Create account'}
+                  {mode === 'login' ? 'Sign in' : 'Create account'}
                 </Text>
               )}
             </Pressable>
 
-            <View style={stylesThemed.divider}>
-              <View style={stylesThemed.line} />
-              <Text style={stylesThemed.dividerText}>or</Text>
-              <View style={stylesThemed.line} />
-            </View>
-
             <Pressable
-              style={[stylesThemed.social, isSubmitDisabled && stylesThemed.socialDisabled]}
-              onPress={() => onSocial('google')}
+              style={stylesThemed.textButton}
+              onPress={() => {
+                setMode((current) => (current === 'login' ? 'signup' : 'login'));
+                setMessage(null);
+              }}
               disabled={isSubmitDisabled}>
-              {socialBusy === 'google' ? (
-                <ActivityIndicator color={UI.text} />
-              ) : (
-                <>
-                  <Feather name="chrome" size={16} color={UI.text} />
-                  <Text style={stylesThemed.socialText}>Continue with Google</Text>
-                </>
-              )}
+              <Text style={stylesThemed.textButtonLabel}>
+                {mode === 'login' ? 'New here? Create account' : 'Already have an account? Sign in'}
+              </Text>
             </Pressable>
-
-            {Platform.OS === 'ios' ? (
-              <Pressable
-                style={[stylesThemed.social, isSubmitDisabled && stylesThemed.socialDisabled]}
-                onPress={() => onSocial('apple')}
-                disabled={isSubmitDisabled}>
-                {socialBusy === 'apple' ? (
-                  <ActivityIndicator color={UI.text} />
-                ) : (
-                  <>
-                    <Feather name="smartphone" size={16} color={UI.text} />
-                    <Text style={stylesThemed.socialText}>Continue with Apple</Text>
-                  </>
-                )}
-              </Pressable>
-            ) : null}
           </View>
 
           <Text style={stylesThemed.footnote}>
@@ -783,6 +889,8 @@ export default function OnboardingIndex() {
   }
 
   const primaryDisabled = savingOnboarding;
+  const taskPreview = taskPayloadFromText(firstTaskText);
+  const rhythmPreview = rhythmPreviewFromText(rhythmText);
 
   return (
     <KeyboardAvoidingView
@@ -802,7 +910,7 @@ export default function OnboardingIndex() {
             <Text style={stylesThemed.hookLine}>You know what you need to do.</Text>
             <Text style={stylesThemed.hookLine}>You just can&apos;t start.</Text>
             <Text style={stylesThemed.hookLine}>DROME fixes that.</Text>
-            <Pressable style={stylesThemed.primary} onPress={() => goNext('name')}>
+            <Pressable style={stylesThemed.primary} onPress={() => goNext('explainer')}>
               <Text style={stylesThemed.primaryText}>Try it now</Text>
             </Pressable>
             {__DEV__ ? (
@@ -898,14 +1006,17 @@ export default function OnboardingIndex() {
                   style={[stylesThemed.primary, primaryDisabled && stylesThemed.primaryDisabled]}
                   disabled={primaryDisabled}
                   onPress={saveFirstTask}>
-                  {savingOnboarding ? <ActivityIndicator color="#07111E" /> : <Text style={stylesThemed.primaryText}>Save as task</Text>}
+                  {savingOnboarding ? (
+                    <ActivityIndicator color="#07111E" />
+                  ) : (
+                    <Text style={stylesThemed.primaryText}>{user?.id ? 'Save as task' : 'Continue'}</Text>
+                  )}
                 </Pressable>
                 <Pressable
                   style={stylesThemed.secondary}
                   onPress={() => {
                     trackEvent('onboarding_skipped_first_action', { intent });
-                    setFinalOnboardingDestination('/(app)');
-                    goNext('work_time');
+                    void returnToIntentSelection();
                   }}>
                   <Text style={stylesThemed.secondaryText}>Skip for now</Text>
                 </Pressable>
@@ -924,58 +1035,108 @@ export default function OnboardingIndex() {
                   style={[stylesThemed.input, stylesThemed.textArea]}
                 />
                 <Pressable style={stylesThemed.primary} onPress={openRhythmSetup}>
-                  <Text style={stylesThemed.primaryText}>Create rhythm</Text>
+                  <Text style={stylesThemed.primaryText}>{user?.id ? 'Create rhythm' : 'Continue'}</Text>
                 </Pressable>
                 <Pressable
                   style={stylesThemed.secondary}
                   onPress={() => {
                     trackEvent('onboarding_skipped_first_action', { intent });
-                    setFinalOnboardingDestination('/(app)');
-                    goNext('work_time');
+                    void returnToIntentSelection();
                   }}>
                   <Text style={stylesThemed.secondaryText}>Skip for now</Text>
                 </Pressable>
               </>
             ) : null}
+          </>
+        ) : null}
 
-            {intent === 'people' ? (
-              <>
-                <Text style={stylesThemed.heading}>Lock in with people.</Text>
-                <Text style={stylesThemed.copy}>CIRCLE is a quiet room for shared accountability. No chat. No noise.</Text>
-                <Pressable
-                  style={stylesThemed.primary}
-                  onPress={() => {
-                    setFinalOnboardingDestination('/circle');
-                    goNext('work_time');
-                  }}>
-                  <Text style={stylesThemed.primaryText}>Open CIRCLE</Text>
-                </Pressable>
-                <Pressable
-                  style={stylesThemed.secondary}
-                  onPress={() => {
-                    trackEvent('onboarding_skipped_first_action', { intent });
-                    setFinalOnboardingDestination('/(app)');
-                    goNext('work_time');
-                  }}>
-                  <Text style={stylesThemed.secondaryText}>Maybe later</Text>
-                </Pressable>
-              </>
-            ) : null}
+        {step === 'circle_preview' ? (
+          <>
+            <Text style={stylesThemed.heading}>Lock in with people.</Text>
+            <Text style={stylesThemed.copy}>CIRCLE is a quiet room for shared accountability. No chat. No noise.</Text>
+            <View style={stylesThemed.card}>
+              {['Private rooms', 'Public lock-in rooms', 'End with a receipt'].map((item) => (
+                <View key={item} style={stylesThemed.option}>
+                  <Text style={stylesThemed.optionTitle}>{item}</Text>
+                </View>
+              ))}
+            </View>
+            <Pressable
+              style={stylesThemed.primary}
+              onPress={async () => {
+                await setFinalDestination('/circle');
+                openAuthGate();
+              }}>
+              <Text style={stylesThemed.primaryText}>Save progress</Text>
+            </Pressable>
+            <Pressable style={stylesThemed.secondary} onPress={() => void returnToIntentSelection()}>
+              <Text style={stylesThemed.secondaryText}>Back</Text>
+            </Pressable>
+            <Pressable
+              style={stylesThemed.textButton}
+              onPress={() => {
+                trackEvent('onboarding_skipped_first_action', { intent });
+                void returnToIntentSelection();
+              }}>
+              <Text style={stylesThemed.textButtonLabel}>Maybe later</Text>
+            </Pressable>
+          </>
+        ) : null}
 
-            {intent === 'explore' ? (
-              <>
-                <Text style={stylesThemed.heading}>You&apos;re set.</Text>
-                <Text style={stylesThemed.copy}>Start anywhere. DROME will stay out of the way until you need it.</Text>
-                <Pressable
-                  style={stylesThemed.primary}
-                  onPress={() => {
-                    setFinalOnboardingDestination('/(app)');
-                    goNext('work_time');
-                  }}>
-                  <Text style={stylesThemed.primaryText}>Enter DROME</Text>
-                </Pressable>
-              </>
-            ) : null}
+        {step === 'task_preview' ? (
+          <>
+            <Text style={stylesThemed.heading}>Next step found</Text>
+            <View style={stylesThemed.card}>
+              <Text style={stylesThemed.optionTitle}>{cleanPreviewTitle(taskPreview.title || firstTaskText)}</Text>
+              <Text style={stylesThemed.optionCopy}>
+                {taskPreview.estimated_minutes ? `Start with ${Math.min(taskPreview.estimated_minutes, 10)} minutes.` : 'Make it tiny: open the material.'}
+              </Text>
+            </View>
+            <Pressable
+              style={stylesThemed.primary}
+              onPress={() => openAuthGate()}>
+              <Text style={stylesThemed.primaryText}>Save progress</Text>
+            </Pressable>
+            <Pressable
+              style={stylesThemed.secondary}
+              onPress={() => {
+                setFirstTaskText('');
+                goNext('first_action');
+              }}>
+              <Text style={stylesThemed.secondaryText}>Try another</Text>
+            </Pressable>
+            <Pressable style={stylesThemed.textButton} onPress={() => void returnToIntentSelection()}>
+              <Text style={stylesThemed.textButtonLabel}>Back</Text>
+            </Pressable>
+          </>
+        ) : null}
+
+        {step === 'rhythm_preview' ? (
+          <>
+            <Text style={stylesThemed.heading}>Rhythm found</Text>
+            <View style={stylesThemed.card}>
+              <Text style={stylesThemed.optionTitle}>{rhythmPreview.title}</Text>
+              <Text style={stylesThemed.optionCopy}>{rhythmPreview.cadence}</Text>
+              <Text style={[stylesThemed.optionCopy, { marginTop: 12 }]}>
+                We&apos;ll help you turn this into a rhythm after you save progress.
+              </Text>
+            </View>
+            <Pressable
+              style={stylesThemed.primary}
+              onPress={() => openAuthGate()}>
+              <Text style={stylesThemed.primaryText}>Save progress</Text>
+            </Pressable>
+            <Pressable
+              style={stylesThemed.secondary}
+              onPress={() => {
+                setRhythmText('');
+                goNext('first_action');
+              }}>
+              <Text style={stylesThemed.secondaryText}>Try another</Text>
+            </Pressable>
+            <Pressable style={stylesThemed.textButton} onPress={() => void returnToIntentSelection()}>
+              <Text style={stylesThemed.textButtonLabel}>Back</Text>
+            </Pressable>
           </>
         ) : null}
 

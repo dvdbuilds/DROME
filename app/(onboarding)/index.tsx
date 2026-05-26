@@ -24,6 +24,7 @@ import { useAuth } from '@/utils/AuthContext';
 import { trackEvent, trackTaskCreated } from '@/utils/analytics';
 import {
   clearOnboardingFirstTaskDraft,
+  clearFirstRhythmDraft,
   getOnboardingFirstTaskDraft,
   hasCompletedOnboarding,
   markOnboardingCompleted,
@@ -555,6 +556,8 @@ export default function OnboardingIndex() {
     setOnboardingMessage(null);
     setFinalOnboardingDestination('/(app)');
     await setOnboardingDestination('/(app)');
+    await clearOnboardingFirstTaskDraft();
+    await clearFirstRhythmDraft();
     goNext('intent');
   }
 
@@ -1099,7 +1102,8 @@ export default function OnboardingIndex() {
             </Pressable>
             <Pressable
               style={stylesThemed.secondary}
-              onPress={() => {
+              onPress={async () => {
+                await clearOnboardingFirstTaskDraft();
                 setFirstTaskText('');
                 goNext('first_action');
               }}>
@@ -1128,7 +1132,8 @@ export default function OnboardingIndex() {
             </Pressable>
             <Pressable
               style={stylesThemed.secondary}
-              onPress={() => {
+              onPress={async () => {
+                await clearFirstRhythmDraft();
                 setRhythmText('');
                 goNext('first_action');
               }}>

@@ -1,12 +1,19 @@
 import * as Clipboard from 'expo-clipboard';
 import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { fonts } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { trackEvent } from '@/utils/analytics';
 import { useAuth } from '@/utils/AuthContext';
+import {
+  disableLocationContext,
+  enableLocationContext,
+  getLocationContextSettings,
+  getNearbyReminderCandidates,
+} from '@/utils/locationContext';
 import { getLocalItems, LOCAL_COLLECTIONS, materializeLocalItem } from '@/utils/localStore';
 import { scheduleDevTestReminder } from '@/utils/notifications';
 import { refreshSmartReminders } from '@/utils/smartReminders';
@@ -25,6 +32,9 @@ export default function ProfileScreen() {
   const [copyStatus, setCopyStatus] = useState('');
   const [testReminderStatus, setTestReminderStatus] = useState('');
   const [smartReminderStatus, setSmartReminderStatus] = useState('');
+  const [locationSettings, setLocationSettings] = useState(null);
+  const [locationStatus, setLocationStatus] = useState('');
+  const [nearbyCandidateStatus, setNearbyCandidateStatus] = useState('');
 
   useEffect(() => {
     let isMounted = true;
@@ -43,6 +53,21 @@ export default function ProfileScreen() {
       isMounted = false;
     };
   }, [userId]);
+
+  useEffect(() => {
+    let isMounted = true;
+    async function loadLocationContext() {
+      const settings = await getLocationContextSettings();
+      if (isMounted) {
+        setLocationSettings(settings);
+      }
+    }
+
+    void loadLocationContext();
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!__DEV__ || !developerOpen) {
@@ -96,6 +121,48 @@ export default function ProfileScreen() {
     );
   }
 
+  async function enableNearbyReminders() {
+    Alert.alert(
+      'Enable nearby reminders?',
+      'DROME uses your location only to find useful moments for tasks like groceries, pharmacy, gym, or library. You can turn this off anytime.',
+      [
+        { text: 'Not now', style: 'cancel' },
+        {
+          text: 'Enable',
+          onPress: async () => {
+            const settings = await enableLocationContext();
+            setLocationSettings(settings);
+            setLocationStatus(
+              settings.enabled ? 'Nearby reminders enabled.' : "Location permission wasn't enabled.",
+            );
+          },
+        },
+      ],
+    );
+  }
+
+  async function turnOffNearbyReminders() {
+    const settings = await disableLocationContext();
+    setLocationSettings(settings);
+    setLocationStatus('Nearby reminders are off.');
+  }
+
+  async function testNearbyCandidates() {
+    if (!userId) {
+      setNearbyCandidateStatus('Sign in first');
+      return;
+    }
+
+    const localTasks = await getLocalItems(LOCAL_COLLECTIONS.tasks, userId);
+    const candidates = await getNearbyReminderCandidates(
+      localTasks.map(materializeLocalItem).filter(Boolean),
+    );
+    trackEvent('nearby_candidates_tested', {
+      candidate_count: candidates.length,
+    });
+    setNearbyCandidateStatus(`${candidates.length} nearby candidates found`);
+  }
+
   const isPremiumUser = premiumStatus?.isPremium === true;
 
   return (
@@ -136,6 +203,26 @@ export default function ProfileScreen() {
           onPress={() => router.push('/insights')}>
           <Text style={[styles.secondaryButtonText, { color: colors.text }]}>View Insights</Text>
         </Pressable>
+      </View>
+
+      <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+        <Text style={[styles.cardLabel, { color: colors.textMuted }]}>Nearby reminders</Text>
+        <Text style={[styles.bodyText, { color: colors.textMuted }]}>
+          Let DROME nudge you when a task becomes easier to do nearby.
+        </Text>
+        <Text style={[styles.bodyText, { color: colors.textMuted, marginTop: 8 }]}>
+          DROME only uses this to find useful moments. You can turn it off anytime.
+        </Text>
+        <Pressable
+          style={[styles.secondaryButton, { borderColor: colors.border, backgroundColor: colors.background }]}
+          onPress={locationSettings?.enabled ? turnOffNearbyReminders : enableNearbyReminders}>
+          <Text style={[styles.secondaryButtonText, { color: colors.text }]}>
+            {locationSettings?.enabled ? 'Turn off nearby reminders' : 'Enable nearby reminders'}
+          </Text>
+        </Pressable>
+        {locationStatus ? (
+          <Text style={[styles.debugMeta, { color: colors.textMuted }]}>{locationStatus}</Text>
+        ) : null}
       </View>
 
       {__DEV__ ? (
@@ -186,6 +273,13 @@ export default function ProfileScreen() {
                   onPress={refreshDevSmartReminders}>
                   <Text style={[styles.devButtonText, { color: colors.text }]}>
                     {smartReminderStatus || 'Refresh smart reminders'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.devButton, { borderColor: colors.border, backgroundColor: colors.background }]}
+                  onPress={testNearbyCandidates}>
+                  <Text style={[styles.devButtonText, { color: colors.text }]}>
+                    {nearbyCandidateStatus || 'Test nearby candidates'}
                   </Text>
                 </Pressable>
               </View>

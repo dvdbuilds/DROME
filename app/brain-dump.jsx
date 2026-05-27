@@ -25,6 +25,7 @@ import {
 } from 'expo-audio';
 import * as ImagePicker from 'expo-image-picker';
 
+import CoachMarkTour from '@/components/CoachMarkTour';
 import VoiceInputSheet from '@/components/VoiceInputSheet';
 import { useAuth } from '@/utils/AuthContext';
 import { trackEvent, trackFeatureOpened } from '@/utils/analytics';
@@ -1855,6 +1856,30 @@ export default function BrainDumpScreen() {
             Dump everything. DROME will pull out the next steps.
           </Text>
         </View>
+
+        <CoachMarkTour
+          tourKey="brain_dump"
+          steps={[
+            {
+              targetLabel: 'Brain Dump box',
+              title: 'Dump the mess.',
+              body: 'Write messy thoughts here. DROME pulls out tasks and rhythms you can act on.',
+              placement: 'center',
+            },
+            {
+              targetLabel: 'Process button',
+              title: 'Let DROME sort it.',
+              body: 'Tap this after writing. DROME will turn the dump into clean next steps.',
+              placement: 'bottom',
+            },
+            {
+              targetLabel: 'Review screen',
+              title: 'You stay in control.',
+              body: 'Review what DROME found before saving anything.',
+              placement: 'center',
+            },
+          ]}
+        />
 
         <View style={stylesThemed.dumpCard}>
           <TextInput

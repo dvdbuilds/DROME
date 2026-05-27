@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import CoachMarkTour from '@/components/CoachMarkTour';
 import { useAuth } from '@/utils/AuthContext';
 import {
   FOCUS_SOUND_OPTIONS,
@@ -757,6 +758,36 @@ export default function FlowStateScreen() {
       <Text style={styles.kicker}>Flow State</Text>
       <Text style={styles.title}>Lock into one thing.</Text>
       <Text style={styles.subtitle}>{"Choose what you're focusing on. DROME will keep the space clean."}</Text>
+
+      <CoachMarkTour
+        tourKey="flow_state"
+        steps={[
+          {
+            targetLabel: 'Flow State setup',
+            title: 'Lock into one thing.',
+            body: 'Choose what you want to work on without juggling the full list.',
+            placement: 'center',
+          },
+          {
+            targetLabel: 'Timer options',
+            title: 'Pick your lock-in style.',
+            body: 'Use open-ended, Pomodoro, Deep Flow, or custom flow/break blocks.',
+            placement: 'bottom',
+          },
+          {
+            targetLabel: 'Sound',
+            title: 'Control the room.',
+            body: 'Choose a sound or use your own music before starting.',
+            placement: 'bottom',
+          },
+          {
+            targetLabel: 'Start Flow State',
+            title: 'Start small.',
+            body: 'DROME helps you begin. You can end when you need to.',
+            placement: 'bottom',
+          },
+        ]}
+      />
 
       <View style={styles.circlePrompt}>
         <View style={styles.circlePromptText}>

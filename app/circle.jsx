@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import CoachMarkTour from '@/components/CoachMarkTour';
 import { useAuth } from '@/utils/AuthContext';
 import { trackEvent } from '@/utils/analytics';
 import {
@@ -265,6 +266,36 @@ export default function CircleScreen() {
       <Text style={styles.kicker}>CIRCLE</Text>
       <Text style={styles.title}>CIRCLE</Text>
       <Text style={styles.subtitle}>Lock in with people. Leave with proof.</Text>
+
+      <CoachMarkTour
+        tourKey="circle"
+        steps={[
+          {
+            targetLabel: 'Public rooms',
+            title: 'Lock in with others.',
+            body: 'Join quiet public rooms when you want accountability without needing friends online.',
+            placement: 'center',
+          },
+          {
+            targetLabel: 'Private CIRCLE',
+            title: 'Bring your people.',
+            body: 'Create or join private rooms with a code.',
+            placement: 'bottom',
+          },
+          {
+            targetLabel: 'Commitment',
+            title: "Say what you're locking into.",
+            body: 'CIRCLE works because everyone commits before the room starts.',
+            placement: 'center',
+          },
+          {
+            targetLabel: 'Receipt',
+            title: 'Leave with proof.',
+            body: 'At the end, DROME gives you a receipt of showing up.',
+            placement: 'center',
+          },
+        ]}
+      />
 
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Public Rooms</Text>

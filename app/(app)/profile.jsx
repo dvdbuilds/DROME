@@ -4,10 +4,12 @@ import { useEffect, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import CoachMarkTour from '@/components/CoachMarkTour';
 import { fonts } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { trackEvent } from '@/utils/analytics';
 import { useAuth } from '@/utils/AuthContext';
+import { resetFirstUseTipsForDev } from '@/utils/firstUseTips';
 import {
   buildNearbyReminderOpportunity,
   disableLocationContext,
@@ -34,6 +36,7 @@ export default function ProfileScreen() {
   const [copyStatus, setCopyStatus] = useState('');
   const [testReminderStatus, setTestReminderStatus] = useState('');
   const [smartReminderStatus, setSmartReminderStatus] = useState('');
+  const [tipResetStatus, setTipResetStatus] = useState('');
   const [locationSettings, setLocationSettings] = useState(null);
   const [locationStatus, setLocationStatus] = useState('');
   const [nearbyCandidateStatus, setNearbyCandidateStatus] = useState('');
@@ -100,6 +103,11 @@ export default function ProfileScreen() {
   async function sendTestReminder() {
     const result = await scheduleDevTestReminder();
     setTestReminderStatus(result.ok ? 'Reminder scheduled' : 'Reminder unavailable');
+  }
+
+  async function resetTips() {
+    const result = await resetFirstUseTipsForDev();
+    setTipResetStatus(result.ok ? 'Tips reset' : 'Reset unavailable');
   }
 
   async function refreshDevSmartReminders() {
@@ -254,6 +262,24 @@ export default function ProfileScreen() {
         ) : null}
       </View>
 
+      <CoachMarkTour
+        tourKey="nearby_reminders"
+        steps={[
+          {
+            targetLabel: 'Nearby reminders',
+            title: 'Useful moments.',
+            body: 'DROME can nudge you when a task becomes easier to do nearby.',
+            placement: 'center',
+          },
+          {
+            targetLabel: 'Enable nearby reminders',
+            title: 'You control it.',
+            body: 'Turn it on or off anytime. DROME only uses it to find helpful moments.',
+            placement: 'bottom',
+          },
+        ]}
+      />
+
       {__DEV__ ? (
         <View style={[styles.devPanel, { borderColor: colors.border, backgroundColor: colors.surface }]}>
           <Pressable style={styles.devHeader} onPress={() => setDeveloperOpen((open) => !open)}>
@@ -295,6 +321,13 @@ export default function ProfileScreen() {
                   onPress={sendTestReminder}>
                   <Text style={[styles.devButtonText, { color: colors.text }]}>
                     {testReminderStatus || 'Test reminder'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.devButton, { borderColor: colors.border, backgroundColor: colors.background }]}
+                  onPress={resetTips}>
+                  <Text style={[styles.devButtonText, { color: colors.text }]}>
+                    {tipResetStatus || 'Reset first-use tips'}
                   </Text>
                 </Pressable>
                 <Pressable

@@ -16,6 +16,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import CoachMarkTour from '@/components/CoachMarkTour';
 import { useAuth } from '@/utils/AuthContext';
 import { trackEvent, trackRhythmCompleted, trackRhythmCreated } from '@/utils/analytics';
 import { routeNaturalInput } from '@/utils/naturalInputRouter';
@@ -1420,6 +1421,24 @@ export default function RhythmsScreen() {
       </ScrollView>
 
       <ScrollView contentContainerStyle={stylesThemed.content} showsVerticalScrollIndicator={false}>
+        <CoachMarkTour
+          tourKey="rhythms"
+          steps={[
+            {
+              targetLabel: 'Rhythm input',
+              title: 'Build rhythms.',
+              body: 'Add repeatable actions like study every night or gym 3 times a week.',
+              placement: 'center',
+            },
+            {
+              targetLabel: 'Rhythm progress',
+              title: 'Track consistency.',
+              body: 'DROME tracks rhythm progress with calm signals and steady context.',
+              placement: 'center',
+            },
+          ]}
+        />
+
         {showInitialLoading ? (
           <ActivityIndicator color={UI.blue} />
         ) : grouped.length > 0 ? (

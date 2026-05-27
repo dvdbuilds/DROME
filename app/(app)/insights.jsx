@@ -3,6 +3,7 @@ import { useCallback, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import CoachMarkTour from '@/components/CoachMarkTour';
 import { fonts } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { useAuth } from '@/utils/AuthContext';
@@ -111,6 +112,24 @@ export default function InsightsScreen() {
       <Text style={[styles.label, { color: colors.textMuted }]}>Insights</Text>
       <Text style={[styles.title, { color: colors.text }]}>Insights</Text>
       <Text style={[styles.subtitle, { color: colors.textMuted }]}>Your execution, with less pressure.</Text>
+
+      <CoachMarkTour
+        tourKey="insights"
+        steps={[
+          {
+            targetLabel: 'Global Progress',
+            title: 'Proof of showing up.',
+            body: 'See your execution progress across tasks, rhythms, and lock-ins.',
+            placement: 'center',
+          },
+          {
+            targetLabel: 'Flow State stats',
+            title: 'Understand your lock-ins.',
+            body: 'Track time locked in, completed Flow States, and consistency signals.',
+            placement: 'bottom',
+          },
+        ]}
+      />
 
       {isLoading ? (
         <ActivityIndicator color={colors.accent} />

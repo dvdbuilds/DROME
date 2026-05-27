@@ -46,6 +46,8 @@ export function normalizeTaskDraft(draft = {}, options = {}) {
     source: options.source ?? draftFields.source ?? 'unknown',
     created_at: draftFields.created_at ?? now,
     is_actionable: draftFields.is_actionable ?? DEFAULT_TASK.is_actionable,
+    non_actionable_reason: draftFields.non_actionable_reason ?? null,
+    original_text: draftFields.original_text ?? null,
   };
 }
 

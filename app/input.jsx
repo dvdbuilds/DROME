@@ -17,7 +17,11 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/utils/AuthContext';
-import { trackTaskCreated } from '@/utils/analytics';
+import { trackEvent, trackTaskCreated } from '@/utils/analytics';
+import {
+  analyzeTaskActionability,
+  buildActionableReplacement,
+} from '@/utils/actionability';
 import { buildCorrectionFromDraftChange, submitClassificationCorrection } from '@/utils/corrections';
 import {
   formatDateInput,
@@ -159,6 +163,9 @@ export default function TaskInputScreen() {
   const [timeDraft, setTimeDraft] = useState('');
   const [pickerError, setPickerError] = useState(null);
   const [drafts, setDrafts] = useState([]);
+  const [pendingActionability, setPendingActionability] = useState(null);
+  const [actionableStep, setActionableStep] = useState('');
+  const [actionabilityError, setActionabilityError] = useState(null);
   const [isSaving, setIsSaving] = useState(false);
   const [message, setMessage] = useState(null);
 
@@ -205,6 +212,11 @@ export default function TaskInputScreen() {
     return date;
   }
 
+  function addDraftToList(draft) {
+    setDrafts((items) => [...items, draft]);
+    resetForm();
+  }
+
   function onAddDraft() {
     const taskTitle = title.trim();
 
@@ -243,32 +255,107 @@ export default function TaskInputScreen() {
       return;
     }
 
-    setMessage(null);
-    setDrafts((items) => [
-      ...items,
-      {
-        id: createDraftId(),
-        title: taskTitle,
+    const draft = {
+      id: createDraftId(),
+      title: taskTitle,
+      category: effectiveCategory,
+      priority: effectivePriority,
+      difficulty: effectiveDifficulty,
+      estimate: effectiveEstimate,
+      estimated_minutes: effectiveEstimatedMinutes,
+      preferred_time: effectivePreferredTime === 'exact' ? 'anytime' : effectivePreferredTime || 'anytime',
+      original_category: enriched?.category ?? null,
+      original_preferred_time: enriched?.preferred_time ?? null,
+      due_time: effectivePreferredTime === 'exact' ? parseTimeInput(dueTime) : null,
+      due_date: scheduleValidation.dueDate,
+      schedule,
+      customDate,
+      original_text: null,
+    };
+    const actionability = analyzeTaskActionability(taskTitle);
+    if (!actionability.isActionable) {
+      setPendingActionability({ draft, actionability });
+      setActionableStep('');
+      setActionabilityError(null);
+      trackEvent('task_actionability_flagged', {
+        reason: actionability.reason,
+        source: 'manual_input',
         category: effectiveCategory,
-        priority: effectivePriority,
-        difficulty: effectiveDifficulty,
-        estimate: effectiveEstimate,
-        estimated_minutes: effectiveEstimatedMinutes,
-        preferred_time: effectivePreferredTime === 'exact' ? 'anytime' : effectivePreferredTime || 'anytime',
-        original_category: enriched?.category ?? null,
-        original_preferred_time: enriched?.preferred_time ?? null,
-        due_time: effectivePreferredTime === 'exact' ? parseTimeInput(dueTime) : null,
-        due_date: scheduleValidation.dueDate,
-        schedule,
-        customDate,
-      },
-    ]);
-    resetForm();
+      });
+      return;
+    }
+
+    setMessage(null);
+    addDraftToList({ ...draft, is_actionable: true, non_actionable_reason: null });
+  }
+
+  function saveClarifiedStep() {
+    const step = actionableStep.trim();
+    if (!step || !pendingActionability) {
+      setActionabilityError('Add one small action first.');
+      return;
+    }
+    const replacement = buildActionableReplacement(pendingActionability.draft.title, step);
+    addDraftToList({
+      ...pendingActionability.draft,
+      title: replacement.title,
+      original_text: replacement.original_text,
+      is_actionable: true,
+      non_actionable_reason: pendingActionability.actionability.reason,
+    });
+    trackEvent('task_actionability_replaced', {
+      reason: pendingActionability.actionability.reason,
+      source: 'manual_input',
+      category: pendingActionability.draft.category,
+    });
+    setPendingActionability(null);
+    setActionableStep('');
+    setActionabilityError(null);
+    setMessage(null);
+  }
+
+  function saveOriginalAnyway() {
+    if (!pendingActionability) return;
+    addDraftToList({
+      ...pendingActionability.draft,
+      is_actionable: false,
+      non_actionable_reason: pendingActionability.actionability.reason,
+      original_text: pendingActionability.draft.title.slice(0, 160),
+    });
+    trackEvent('task_actionability_saved_original', {
+      reason: pendingActionability.actionability.reason,
+      source: 'manual_input',
+      category: pendingActionability.draft.category,
+    });
+    setPendingActionability(null);
+    setActionableStep('');
+    setActionabilityError(null);
+    setMessage(null);
+  }
+
+  function closeActionabilityPrompt() {
+    setPendingActionability(null);
+    setActionableStep('');
+    setActionabilityError(null);
   }
 
   function updateDraftTitle(id, nextTitle) {
+    const actionability = analyzeTaskActionability(nextTitle);
     setDrafts((items) =>
-      items.map((item) => (item.id === id ? { ...item, title: nextTitle } : item)),
+      items.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              title: nextTitle,
+              is_actionable: actionability.isActionable,
+              non_actionable_reason: actionability.reason,
+              original_text:
+                actionability.isActionable
+                  ? item.original_text ?? null
+                  : item.original_text ?? nextTitle.slice(0, 160),
+            }
+          : item,
+      ),
     );
   }
 
@@ -327,7 +414,9 @@ export default function TaskInputScreen() {
       due_date: draft.due_date ?? null,
       source: 'manual_input',
       status: 'active',
-      is_actionable: true,
+      is_actionable: draft.is_actionable !== false,
+      non_actionable_reason: draft.non_actionable_reason ?? null,
+      original_text: draft.original_text ?? null,
     }));
 
     try {
@@ -667,6 +756,81 @@ export default function TaskInputScreen() {
           fontSize: 9,
           color: UI.muted,
         },
+        modalBody: {
+          fontFamily: TYPE.sans,
+          fontSize: 13,
+          lineHeight: 19,
+          color: UI.muted,
+          marginBottom: 12,
+        },
+        originalBox: {
+          borderRadius: 14,
+          padding: 12,
+          marginBottom: 12,
+          backgroundColor: 'rgba(255, 255, 255, 0.045)',
+          borderWidth: 1,
+          borderColor: UI.border,
+        },
+        originalLabel: {
+          fontFamily: TYPE.medium,
+          fontSize: 10,
+          fontWeight: '700',
+          color: UI.faint,
+          marginBottom: 5,
+        },
+        originalText: {
+          fontFamily: TYPE.sans,
+          fontSize: 13,
+          lineHeight: 19,
+          color: UI.text,
+        },
+        modalInput: {
+          minHeight: 82,
+          borderRadius: 14,
+          paddingHorizontal: 12,
+          paddingVertical: 11,
+          fontFamily: TYPE.sans,
+          fontSize: 14,
+          lineHeight: 20,
+          color: UI.text,
+          textAlignVertical: 'top',
+          backgroundColor: 'rgba(255, 255, 255, 0.04)',
+          borderWidth: 1,
+          borderColor: UI.border,
+          marginBottom: 12,
+        },
+        modalActionRow: {
+          flexDirection: 'row',
+          gap: 10,
+          marginBottom: 10,
+        },
+        secondaryAction: {
+          flex: 1,
+          minHeight: 48,
+          borderRadius: 24,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: 'rgba(255, 255, 255, 0.055)',
+          borderWidth: 1,
+          borderColor: UI.border,
+        },
+        secondaryActionText: {
+          fontFamily: TYPE.medium,
+          fontSize: 12,
+          fontWeight: '700',
+          color: UI.text,
+        },
+        subtleAction: {
+          minHeight: 42,
+          alignItems: 'center',
+          justifyContent: 'center',
+        },
+        subtleActionText: {
+          fontFamily: TYPE.medium,
+          fontSize: 12,
+          fontWeight: '700',
+          color: UI.muted,
+        },
         message: {
           minHeight: 18,
           textAlign: 'center',
@@ -953,6 +1117,7 @@ export default function TaskInputScreen() {
                     draft.estimated_minutes ? `${draft.estimated_minutes} min` : null,
                     draft.due_time ?? draft.preferred_time,
                     scheduleLabel(draft.schedule, draft.customDate),
+                    draft.is_actionable === false ? 'Needs next step' : null,
                   ].filter(Boolean).map((item) => (
                     <View key={item} style={stylesThemed.draftPill}>
                       <Text style={stylesThemed.draftPillText}>{item}</Text>
@@ -982,6 +1147,50 @@ export default function TaskInputScreen() {
           </>
         ) : null}
       </ScrollView>
+      <Modal
+        animationType="fade"
+        transparent
+        visible={Boolean(pendingActionability)}
+        onRequestClose={closeActionabilityPrompt}>
+        <View style={stylesThemed.modalBackdrop}>
+          <Pressable style={stylesThemed.modalSheet} onPress={(event) => event.stopPropagation()}>
+            <Text style={stylesThemed.modalTitle}>Make it actionable</Text>
+            <Text style={stylesThemed.modalBody}>
+              {pendingActionability?.actionability?.prompt ?? "What's the next small action?"}
+            </Text>
+            <View style={stylesThemed.originalBox}>
+              <Text style={stylesThemed.originalLabel}>Original:</Text>
+              <Text style={stylesThemed.originalText}>{pendingActionability?.draft?.title ?? ''}</Text>
+            </View>
+            <TextInput
+              value={actionableStep}
+              onChangeText={(value) => {
+                setActionableStep(value);
+                setActionabilityError(null);
+              }}
+              placeholder="One small action..."
+              placeholderTextColor={UI.faint}
+              multiline
+              autoFocus
+              style={stylesThemed.modalInput}
+            />
+            {actionabilityError ? <Text style={stylesThemed.message}>{actionabilityError}</Text> : null}
+            <Pressable style={stylesThemed.cta} onPress={saveClarifiedStep}>
+              <Text style={stylesThemed.ctaText}>Save this step</Text>
+            </Pressable>
+            <View style={stylesThemed.modalActionRow}>
+              <Pressable style={stylesThemed.secondaryAction} onPress={saveOriginalAnyway}>
+                <Text style={stylesThemed.secondaryActionText}>Save original anyway</Text>
+              </Pressable>
+              <Pressable
+                style={stylesThemed.secondaryAction}
+                onPress={closeActionabilityPrompt}>
+                <Text style={stylesThemed.secondaryActionText}>Cancel</Text>
+              </Pressable>
+            </View>
+          </Pressable>
+        </View>
+      </Modal>
       <Modal
         animationType="slide"
         transparent

@@ -28,6 +28,7 @@ import * as ImagePicker from 'expo-image-picker';
 import CoachMarkTour from '@/components/CoachMarkTour';
 import VoiceInputSheet from '@/components/VoiceInputSheet';
 import { useAuth } from '@/utils/AuthContext';
+import { analyzeTaskActionability } from '@/utils/actionability';
 import { trackEvent, trackFeatureOpened } from '@/utils/analytics';
 import {
   formatDateInput,
@@ -485,6 +486,15 @@ function itemNumber(items, id) {
   return index >= 0 ? index + 1 : 1;
 }
 
+function actionabilityPatchForTitle(title) {
+  const analysis = analyzeTaskActionability(title);
+  return {
+    is_actionable: analysis.isActionable,
+    non_actionable_reason: analysis.reason,
+    original_text: analysis.isActionable ? null : String(title ?? '').replace(/\s+/g, ' ').trim().slice(0, 160),
+  };
+}
+
 function emptyDraft() {
   return {
     id: `manual-${nowId()}`,
@@ -499,6 +509,9 @@ function emptyDraft() {
     original_preferred_time: 'anytime',
     due_date: null,
     due_time: null,
+    is_actionable: true,
+    non_actionable_reason: null,
+    original_text: null,
   };
 }
 
@@ -542,6 +555,7 @@ function rhythmToTaskDraft(rhythm) {
     original_preferred_time: rhythm.original_preferred_time ?? rhythm.preferred_time ?? 'anytime',
     due_date: null,
     due_time: null,
+    ...actionabilityPatchForTitle(rhythm.title ?? ''),
   };
 }
 
@@ -1106,7 +1120,15 @@ export default function BrainDumpScreen() {
   function updateDraft(id, patch) {
     setTaskReviewError(null);
     setTaskReviewErrorId(null);
-    setDrafts((items) => items.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+    setDrafts((items) =>
+      items.map((item) => {
+        if (item.id !== id) return item;
+        const next = { ...item, ...patch };
+        return Object.prototype.hasOwnProperty.call(patch, 'title')
+          ? { ...next, ...actionabilityPatchForTitle(next.title) }
+          : next;
+      }),
+    );
   }
 
   function updateRhythmDraft(id, patch) {
@@ -1269,10 +1291,19 @@ export default function BrainDumpScreen() {
       const tasks = taskItems.map((item) => {
         const exists = taskTitles.has(titleKey(item.title));
         hadDuplicates = hadDuplicates || exists;
+        const actionability = actionabilityPatchForTitle(item.title);
+        if (actionability.is_actionable === false) {
+          trackEvent('task_actionability_flagged', {
+            reason: actionability.non_actionable_reason,
+            source: draftSource,
+            category: item.category,
+          });
+        }
         const withPrediction = {
           ...item,
           original_category: item.original_category ?? item.category ?? null,
           original_preferred_time: item.original_preferred_time ?? item.preferred_time ?? null,
+          ...actionability,
         };
         return exists ? { ...withPrediction, selected: false, already_exists: true } : withPrediction;
       });
@@ -1760,7 +1791,9 @@ export default function BrainDumpScreen() {
         due_time: draft.due_time ?? null,
         source: draftSource,
         status: 'active',
-        is_actionable: true,
+        is_actionable: draft.is_actionable !== false,
+        non_actionable_reason: draft.non_actionable_reason ?? null,
+        original_text: draft.original_text ?? null,
       }));
     const acceptedRhythms = selectedRhythmDrafts
       .map((draft) => ({
@@ -1815,6 +1848,15 @@ export default function BrainDumpScreen() {
       }
       if (acceptedTasks.length > 0) {
         await createTasksFromDrafts(acceptedTasks, { userId: user.id, source: draftSource });
+        acceptedTasks
+          .filter((task) => task.is_actionable === false)
+          .forEach((task) => {
+            trackEvent('task_actionability_saved_original', {
+              reason: task.non_actionable_reason,
+              source: draftSource,
+              category: task.category,
+            });
+          });
       }
       selectedTaskDrafts.forEach((draft) => {
         const correction = buildCorrectionFromDraftChange({
@@ -2091,6 +2133,7 @@ export default function BrainDumpScreen() {
                       draft.due_date ? formatDateInput(draft.due_date) : null,
                       draft.due_time,
                       draft.preferred_time && draft.preferred_time !== 'anytime' ? draft.preferred_time : null,
+                      draft.is_actionable === false ? 'Needs next step' : null,
                     ]).map((value, index) => (
                       <Text key={`${draft.id}-summary-${value}-${index}`} style={stylesThemed.summaryPill}>{value}</Text>
                     ))}

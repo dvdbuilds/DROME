@@ -86,6 +86,15 @@ export default function CircleScreen() {
     }
   }
 
+  function showHostingGate(source = 'circle_private_hosting') {
+    trackEvent('circle_hosting_gate_shown');
+    trackEvent('premium_gate_shown', {
+      source,
+      feature_gate: 'circle_private_hosting',
+    });
+    setMode('hosting_gate');
+  }
+
   useEffect(() => {
     trackEvent('circle_opened');
   }, []);
@@ -161,8 +170,7 @@ export default function CircleScreen() {
     try {
       const premium = await isPremium(user?.id);
       if (!premium) {
-        trackEvent('circle_hosting_gate_shown');
-        setMode('hosting_gate');
+        showHostingGate('circle_create_button');
         return;
       }
       setMode(mode === 'create' ? null : 'create');
@@ -170,8 +178,7 @@ export default function CircleScreen() {
       if (__DEV__) {
         console.warn('[circle] hosting gate check failed', { message: error?.message });
       }
-      trackEvent('circle_hosting_gate_shown');
-      setMode('hosting_gate');
+      showHostingGate('circle_create_check_failed');
     } finally {
       setIsWorking(false);
     }
@@ -205,8 +212,7 @@ export default function CircleScreen() {
     try {
       const premium = await isPremium(user?.id);
       if (!premium) {
-        trackEvent('circle_hosting_gate_shown');
-        setMode('hosting_gate');
+        showHostingGate('circle_create_submit');
         return;
       }
       const room = await createCircleRoom({
@@ -371,12 +377,23 @@ export default function CircleScreen() {
 
         {mode === 'hosting_gate' ? (
           <View style={styles.formCard}>
-            <Text style={styles.gateTitle}>Hosting CIRCLE rooms is a premium feature.</Text>
-            <Text style={styles.sectionCopy}>You can still join rooms with an invite code.</Text>
+            <Text style={styles.gateTitle}>Host private CIRCLE rooms with Premium</Text>
+            <Text style={styles.sectionCopy}>
+              You can still join public rooms or enter a room code. Upgrade when you are ready to host your own lock-ins.
+            </Text>
             <View style={styles.gateActions}>
               <Pressable
                 style={styles.primaryButton}
-                onPress={() => router.push({ pathname: '/paywall', params: { trigger_reason: 'circle_hosting' } })}
+                onPress={() => {
+                  trackEvent('premium_upgrade_tapped', {
+                    source: 'circle_hosting_gate',
+                    feature_gate: 'circle_private_hosting',
+                  });
+                  router.push({
+                    pathname: '/paywall',
+                    params: { source: 'circle_hosting_gate', feature_gate: 'circle_private_hosting' },
+                  });
+                }}
                 disabled={isWorking}>
                 <Text style={styles.primaryText}>Upgrade</Text>
               </Pressable>
@@ -388,6 +405,15 @@ export default function CircleScreen() {
                 }}
                 disabled={isWorking}>
                 <Text style={styles.secondaryText}>Join with code</Text>
+              </Pressable>
+              <Pressable
+                style={styles.quietButton}
+                onPress={() => {
+                  setMode(null);
+                  setMessage(null);
+                }}
+                disabled={isWorking}>
+                <Text style={styles.quietText}>Not now</Text>
               </Pressable>
             </View>
           </View>
@@ -633,6 +659,17 @@ const styles = StyleSheet.create({
   secondaryText: {
     color: UI.text,
     fontSize: 14,
+    fontWeight: '700',
+  },
+  quietButton: {
+    height: 42,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  quietText: {
+    color: UI.muted,
+    fontSize: 13,
     fontWeight: '700',
   },
   message: {

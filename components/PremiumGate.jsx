@@ -1,8 +1,10 @@
 import { Feather } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
+import { useEffect } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { usePremium } from '@/hooks/usePremium';
+import { trackEvent } from '@/utils/analytics';
 
 const UI = {
   panel: 'rgba(18, 23, 33, 0.78)',
@@ -16,6 +18,12 @@ const UI = {
 export default function PremiumGate({ featureName = 'this feature', children, fallback }) {
   const router = useRouter();
   const { isPremium, loading } = usePremium();
+
+  useEffect(() => {
+    if (!loading && !isPremium && !fallback) {
+      trackEvent('premium_gate_shown', { source: 'premium_gate', feature_gate: featureName });
+    }
+  }, [fallback, featureName, isPremium, loading]);
 
   if (loading) {
     return (
@@ -39,9 +47,14 @@ export default function PremiumGate({ featureName = 'this feature', children, fa
         <Feather name="zap" size={16} color={UI.blue} />
       </View>
       <Text style={styles.title}>Premium unlocks {featureName}.</Text>
-      <Text style={styles.body}>Keep core DROME free. Upgrade when you want deeper adaptive support.</Text>
-      <Pressable style={styles.button} onPress={() => router.push('/paywall')}>
-        <Text style={styles.buttonText}>View premium</Text>
+      <Text style={styles.body}>More accountability. Deeper execution support. Upgrade when you are ready.</Text>
+      <Pressable
+        style={styles.button}
+        onPress={() => {
+          trackEvent('premium_upgrade_tapped', { source: 'premium_gate', feature_gate: featureName });
+          router.push({ pathname: '/paywall', params: { source: 'premium_gate', feature_gate: featureName } });
+        }}>
+        <Text style={styles.buttonText}>See Premium</Text>
       </Pressable>
     </View>
   );

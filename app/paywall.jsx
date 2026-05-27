@@ -1,5 +1,5 @@
 import { Feather } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -13,7 +13,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/utils/AuthContext';
-import { trackPremiumScreenViewed, trackSubscribed } from '@/utils/analytics';
+import { trackEvent, trackPremiumScreenViewed, trackSubscribed } from '@/utils/analytics';
 import { getOfferings, restorePurchases, subscribe } from '@/utils/subscription';
 
 const UI = {
@@ -36,11 +36,12 @@ const TYPE = {
 };
 
 const FEATURES = [
-  'AI-powered breakdowns',
-  'Smarter task selection',
-  'Personalized re-entry messages',
-  'Better adaptive support',
-  'Priority intelligence features',
+  'Host private CIRCLE rooms',
+  'Build accountability with friends',
+  'Deeper lock-in receipts',
+  'Smarter reminders',
+  'Advanced shields coming soon',
+  'Deeper insights coming soon',
 ];
 
 function hasTrial(pkg) {
@@ -53,6 +54,7 @@ function planPrice(pkg, fallback) {
 
 export default function PaywallScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams();
   const insets = useSafeAreaInsets();
   const { user } = useAuth();
   const [offerings, setOfferings] = useState({ monthly: null, annual: null });
@@ -60,6 +62,13 @@ export default function PaywallScreen() {
   const [loadingOfferings, setLoadingOfferings] = useState(true);
   const [busyAction, setBusyAction] = useState(null);
   const [message, setMessage] = useState(null);
+  const source =
+    typeof params?.source === 'string'
+      ? params.source
+      : typeof params?.trigger_reason === 'string'
+        ? params.trigger_reason
+        : 'paywall';
+  const featureGate = typeof params?.feature_gate === 'string' ? params.feature_gate : null;
 
   const stylesThemed = useMemo(
     () =>
@@ -233,6 +242,9 @@ export default function PaywallScreen() {
           shadowRadius: 18,
           shadowOffset: { width: 0, height: 8 },
         },
+        disabled: {
+          opacity: 0.55,
+        },
         primaryText: {
           fontFamily: TYPE.sans,
           fontSize: 14,
@@ -278,7 +290,8 @@ export default function PaywallScreen() {
   );
 
   useEffect(() => {
-    trackPremiumScreenViewed(user?.id, 'paywall');
+    trackPremiumScreenViewed(user?.id, source);
+    trackEvent('paywall_viewed', { source, feature_gate: featureGate });
     let cancelled = false;
 
     async function loadOfferings() {
@@ -292,7 +305,12 @@ export default function PaywallScreen() {
         monthly: result.monthly,
         annual: result.annual,
       });
-      setMessage(result.ok ? null : result.message);
+      if (result.annual) {
+        setSelectedPlan('annual');
+      } else if (result.monthly) {
+        setSelectedPlan('monthly');
+      }
+      setMessage(result.ok ? null : __DEV__ ? result.message : "Couldn't load plans right now.");
       setLoadingOfferings(false);
     }
 
@@ -301,7 +319,7 @@ export default function PaywallScreen() {
     return () => {
       cancelled = true;
     };
-  }, [user?.id]);
+  }, [featureGate, source, user?.id]);
 
   function leavePaywall() {
     if (router.canGoBack?.()) {
@@ -312,8 +330,24 @@ export default function PaywallScreen() {
   }
 
   async function onContinue() {
+    const selectedPackage = selectedPlan === 'annual' ? offerings.annual : offerings.monthly;
+    if (!selectedPackage) {
+      setMessage("Couldn't load plans right now.");
+      return;
+    }
+
     setMessage(null);
     setBusyAction('subscribe');
+    trackEvent('premium_upgrade_tapped', {
+      source,
+      package_type: selectedPlan,
+      feature_gate: featureGate,
+    });
+    trackEvent('premium_purchase_started', {
+      source,
+      package_type: selectedPlan,
+      feature_gate: featureGate,
+    });
     const result = await subscribe(selectedPlan, user?.id);
     setBusyAction(null);
 
@@ -322,32 +356,46 @@ export default function PaywallScreen() {
     }
 
     if (result.ok) {
-      const selectedPackage = selectedPlan === 'annual' ? offerings.annual : offerings.monthly;
-      trackSubscribed(user?.id, selectedPlan, selectedPackage?.price ?? selectedPackage?.priceString, null);
+      trackEvent('premium_purchase_completed', {
+        source,
+        package_type: selectedPlan,
+        feature_gate: featureGate,
+      });
+      setMessage('Premium unlocked.');
+      trackSubscribed(user?.id, selectedPlan, selectedPackage?.priceString, null);
       leavePaywall();
       return;
     }
 
-    setMessage(result.message ?? 'Premium is unavailable right now.');
+    trackEvent('premium_purchase_failed', {
+      source,
+      package_type: selectedPlan,
+      feature_gate: featureGate,
+    });
+    setMessage(__DEV__ ? result.message ?? "Couldn't complete that right now." : "Couldn't complete that right now.");
   }
 
   async function onRestore() {
     setMessage(null);
     setBusyAction('restore');
+    trackEvent('premium_restore_tapped', { source, feature_gate: featureGate });
     const result = await restorePurchases(user?.id);
     setBusyAction(null);
 
     if (result.ok && result.isPremium) {
-      setMessage('Premium restored.');
+      trackEvent('premium_restore_completed', { source, feature_gate: featureGate });
+      setMessage('Purchases restored.');
       return;
     }
 
-    setMessage(result.message ?? 'No active premium subscription was found.');
+    trackEvent('premium_restore_failed', { source, feature_gate: featureGate });
+    setMessage(__DEV__ ? result.message ?? "Couldn't complete that right now." : "Couldn't complete that right now.");
   }
 
   const monthly = offerings.monthly;
   const annual = offerings.annual;
   const hasRealOfferings = Boolean(monthly || annual);
+  const selectedPackage = selectedPlan === 'annual' ? annual : monthly;
 
   return (
     <View style={stylesThemed.root}>
@@ -360,10 +408,8 @@ export default function PaywallScreen() {
         </View>
 
         <Text style={stylesThemed.eyebrow}>Premium</Text>
-        <Text style={stylesThemed.headline}>Keep DROME adapting to you.</Text>
-        <Text style={stylesThemed.subtext}>
-          Premium unlocks deeper breakdowns, smarter task selection, and better recovery when momentum drops.
-        </Text>
+        <Text style={stylesThemed.headline}>DROME Premium</Text>
+        <Text style={stylesThemed.subtext}>More accountability. Deeper execution support.</Text>
 
         <View style={stylesThemed.featureList}>
           {FEATURES.map((feature) => (
@@ -379,84 +425,89 @@ export default function PaywallScreen() {
         {loadingOfferings ? (
           <View style={stylesThemed.info}>
             <ActivityIndicator color={UI.blue} />
+            <Text style={stylesThemed.infoText}>Loading plans...</Text>
           </View>
         ) : (
           <View style={stylesThemed.plans}>
-            <Pressable
-              style={[stylesThemed.plan, selectedPlan === 'monthly' && stylesThemed.planSelected]}
-              onPress={() => setSelectedPlan('monthly')}>
-              <View style={stylesThemed.planHeader}>
-                <Text style={stylesThemed.planName}>Monthly</Text>
-                <Text style={stylesThemed.planPrice}>{planPrice(monthly, 'Testing')}</Text>
-              </View>
-              <Text style={stylesThemed.planMeta}>Premium access billed monthly.</Text>
-              {hasTrial(monthly) && (
-                <View style={stylesThemed.badges}>
-                  <View style={stylesThemed.badge}>
-                    <Text style={stylesThemed.badgeText}>Trial</Text>
-                  </View>
+            {monthly ? (
+              <Pressable
+                style={[stylesThemed.plan, selectedPlan === 'monthly' && stylesThemed.planSelected]}
+                onPress={() => setSelectedPlan('monthly')}>
+                <View style={stylesThemed.planHeader}>
+                  <Text style={stylesThemed.planName}>Monthly</Text>
+                  <Text style={stylesThemed.planPrice}>{planPrice(monthly, '')}</Text>
                 </View>
-              )}
-            </Pressable>
-
-            <Pressable
-              style={[stylesThemed.plan, selectedPlan === 'annual' && stylesThemed.planSelected]}
-              onPress={() => setSelectedPlan('annual')}>
-              <View style={stylesThemed.planHeader}>
-                <Text style={stylesThemed.planName}>Annual</Text>
-                <Text style={stylesThemed.planPrice}>{planPrice(annual, 'Testing')}</Text>
-              </View>
-              <Text style={stylesThemed.planMeta}>
-                {annual?.pricePerMonthString
-                  ? `${annual.pricePerMonthString} / month equivalent.`
-                  : 'Best for long-term adaptive support.'}
-              </Text>
-              <View style={stylesThemed.badges}>
-                <View style={stylesThemed.badge}>
-                  <Text style={stylesThemed.badgeText}>Best value</Text>
-                </View>
-                {hasTrial(annual) && (
-                  <View style={stylesThemed.badge}>
-                    <Text style={stylesThemed.badgeText}>Trial</Text>
+                <Text style={stylesThemed.planMeta}>Premium access billed monthly.</Text>
+                {hasTrial(monthly) && (
+                  <View style={stylesThemed.badges}>
+                    <View style={stylesThemed.badge}>
+                      <Text style={stylesThemed.badgeText}>Trial</Text>
+                    </View>
                   </View>
                 )}
-              </View>
-            </Pressable>
+              </Pressable>
+            ) : null}
+
+            {annual ? (
+              <Pressable
+                style={[stylesThemed.plan, selectedPlan === 'annual' && stylesThemed.planSelected]}
+                onPress={() => setSelectedPlan('annual')}>
+                <View style={stylesThemed.planHeader}>
+                  <Text style={stylesThemed.planName}>Annual</Text>
+                  <Text style={stylesThemed.planPrice}>{planPrice(annual, '')}</Text>
+                </View>
+                <Text style={stylesThemed.planMeta}>
+                  {annual?.pricePerMonthString
+                    ? `${annual.pricePerMonthString} / month equivalent.`
+                    : 'Best value for long-term accountability.'}
+                </Text>
+                <View style={stylesThemed.badges}>
+                  <View style={stylesThemed.badge}>
+                    <Text style={stylesThemed.badgeText}>Best value</Text>
+                  </View>
+                  {hasTrial(annual) && (
+                    <View style={stylesThemed.badge}>
+                      <Text style={stylesThemed.badgeText}>Trial</Text>
+                    </View>
+                  )}
+                </View>
+              </Pressable>
+            ) : null}
           </View>
         )}
 
-        {!hasRealOfferings && !loadingOfferings && (
+        {!hasRealOfferings && !loadingOfferings ? (
           <View style={stylesThemed.info}>
             <Text style={stylesThemed.infoText}>
-              Pricing is unavailable right now, so plan details may be limited.
+              Could not load plans right now. You can still use DROME and come back later.
             </Text>
           </View>
-        )}
+        ) : null}
 
         <Pressable
-          style={stylesThemed.primary}
-          disabled={Boolean(busyAction) || loadingOfferings}
+          style={[stylesThemed.primary, (!selectedPackage || loadingOfferings || Boolean(busyAction)) && stylesThemed.disabled]}
+          disabled={Boolean(busyAction) || loadingOfferings || !selectedPackage}
           onPress={onContinue}>
           {busyAction === 'subscribe' ? (
             <ActivityIndicator color="#08111F" />
           ) : (
-            <Text style={stylesThemed.primaryText}>Continue</Text>
+            <Text style={stylesThemed.primaryText}>Upgrade to Premium</Text>
           )}
         </Pressable>
 
+        <Pressable style={stylesThemed.secondary} disabled={Boolean(busyAction)} onPress={leavePaywall}>
+          <Text style={stylesThemed.secondaryText}>Not now</Text>
+        </Pressable>
+
         <Pressable
-          style={stylesThemed.secondary}
+          style={stylesThemed.link}
           disabled={Boolean(busyAction)}
           onPress={onRestore}>
           {busyAction === 'restore' ? (
             <ActivityIndicator color={UI.text} />
           ) : (
-            <Text style={stylesThemed.secondaryText}>Restore purchases</Text>
+            <Text style={stylesThemed.linkText}>Restore purchases</Text>
           )}
-        </Pressable>
-
-        <Pressable style={stylesThemed.link} onPress={leavePaywall}>
-          <Text style={stylesThemed.linkText}>Maybe later</Text>
         </Pressable>
 
         {message ? <Text style={stylesThemed.message}>{message}</Text> : null}

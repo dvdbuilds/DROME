@@ -218,16 +218,25 @@ export default function ProfileScreen() {
       <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]}>
         <Text style={[styles.cardLabel, { color: colors.textMuted }]}>Subscription</Text>
         <Text style={[styles.primaryText, { color: colors.text }]}>
-          {premiumStatus ? (isPremiumUser ? 'Premium active' : 'Free plan') : 'Checking status...'}
+          {premiumStatus
+            ? isPremiumUser
+              ? 'Current plan: Premium'
+              : 'Current plan: Free'
+            : 'Checking status...'}
         </Text>
         <Text style={[styles.bodyText, { color: colors.textMuted }]}>
-          {isPremiumUser ? 'Premium features are available on this account.' : 'Upgrade when you want voice, attachments, and AI assists.'}
+          {isPremiumUser
+            ? 'Premium active. Private CIRCLE hosting and advanced accountability features are available on this account.'
+            : 'Free plan. Upgrade when you are ready to host private CIRCLE rooms and use deeper execution support.'}
         </Text>
-        {!isPremiumUser ? (
+        {premiumStatus && !isPremiumUser ? (
           <Pressable
             style={[styles.primaryButton, { backgroundColor: colors.text }]}
-            onPress={() => router.push('/paywall')}>
-            <Text style={[styles.primaryButtonText, { color: colors.background }]}>View Premium</Text>
+            onPress={() => {
+              trackEvent('premium_upgrade_tapped', { source: 'profile' });
+              router.push({ pathname: '/paywall', params: { source: 'profile' } });
+            }}>
+            <Text style={[styles.primaryButtonText, { color: colors.background }]}>See Premium</Text>
           </Pressable>
         ) : null}
       </View>

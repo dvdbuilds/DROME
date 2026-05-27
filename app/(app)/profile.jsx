@@ -9,10 +9,12 @@ import { useTheme } from '@/hooks/use-theme';
 import { trackEvent } from '@/utils/analytics';
 import { useAuth } from '@/utils/AuthContext';
 import {
+  buildNearbyReminderOpportunity,
   disableLocationContext,
   enableLocationContext,
   getLocationContextSettings,
   getNearbyReminderCandidates,
+  runNearbyReminderCheck,
 } from '@/utils/locationContext';
 import { getLocalItems, LOCAL_COLLECTIONS, materializeLocalItem } from '@/utils/localStore';
 import { scheduleDevTestReminder } from '@/utils/notifications';
@@ -163,6 +165,33 @@ export default function ProfileScreen() {
     setNearbyCandidateStatus(`${candidates.length} nearby candidates found`);
   }
 
+  async function testNearbyReminder(category, placeName) {
+    if (!userId) {
+      setNearbyCandidateStatus('Sign in first');
+      return;
+    }
+
+    const localTasks = await getLocalItems(LOCAL_COLLECTIONS.tasks, userId);
+    const opportunity = buildNearbyReminderOpportunity({
+      category,
+      placeName,
+      source: 'manual_test',
+    });
+    const result = await runNearbyReminderCheck({
+      tasks: localTasks.map(materializeLocalItem).filter(Boolean),
+      opportunity,
+    });
+
+    const messages = {
+      disabled: 'Nearby reminders off',
+      permission_needed: 'Permission needed',
+      no_match: 'No matching task',
+      throttled: 'Nearby reminder paused',
+      invalid_opportunity: 'Test unavailable',
+    };
+    setNearbyCandidateStatus(result.ok ? 'Nearby reminder sent' : messages[result.reason] ?? 'Reminder unavailable');
+  }
+
   const isPremiumUser = premiumStatus?.isPremium === true;
 
   return (
@@ -281,6 +310,16 @@ export default function ProfileScreen() {
                   <Text style={[styles.devButtonText, { color: colors.text }]}>
                     {nearbyCandidateStatus || 'Test nearby candidates'}
                   </Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.devButton, { borderColor: colors.border, backgroundColor: colors.background }]}
+                  onPress={() => testNearbyReminder('groceries', 'a grocery store')}>
+                  <Text style={[styles.devButtonText, { color: colors.text }]}>Test grocery nearby reminder</Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.devButton, { borderColor: colors.border, backgroundColor: colors.background }]}
+                  onPress={() => testNearbyReminder('gym', 'a gym')}>
+                  <Text style={[styles.devButtonText, { color: colors.text }]}>Test gym nearby reminder</Text>
                 </Pressable>
               </View>
             </>

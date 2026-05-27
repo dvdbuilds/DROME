@@ -2,8 +2,11 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
 
 import { trackEvent } from './analytics';
+import { getNotificationPermissionStatus, scheduleLocalNotification } from './notifications';
 
 const LOCATION_CONTEXT_SETTINGS_KEY = 'drome_location_context_settings';
+const NEARBY_REMINDER_LAST_SENT_KEY = 'nearby_reminder_last_sent';
+const NEARBY_REMINDER_THROTTLE_MS = 2 * 60 * 60 * 1000;
 
 export const LOCATION_CONTEXT_CATEGORIES = [
   'groceries',
@@ -111,6 +114,53 @@ function isInactiveTask(task = {}) {
   );
 }
 
+function normalizeCategory(category) {
+  const normalized = String(category ?? '').trim().toLowerCase();
+  return LOCATION_CONTEXT_CATEGORIES.includes(normalized) ? normalized : null;
+}
+
+function taskTimingScore(task = {}) {
+  const dueDate = task.due_date ?? task.data?.due_date;
+  const dueTime = task.due_time ?? task.data?.due_time;
+  const preferredTime = String(task.preferred_time ?? task.data?.preferred_time ?? '').toLowerCase();
+  let score = 0;
+  if (dueDate) score += 3;
+  if (dueTime) score += 2;
+  if (preferredTime && preferredTime !== 'anytime') score += 1;
+  return score;
+}
+
+async function getNearbyThrottleState() {
+  try {
+    const raw = await AsyncStorage.getItem(NEARBY_REMINDER_LAST_SENT_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+async function setNearbyThrottleState(nextState) {
+  await AsyncStorage.setItem(NEARBY_REMINDER_LAST_SENT_KEY, JSON.stringify(nextState ?? {}));
+}
+
+async function isNearbyReminderThrottled(category) {
+  const throttleState = await getNearbyThrottleState();
+  const lastSent = throttleState[category];
+  if (!lastSent) {
+    return false;
+  }
+
+  const lastSentAt = new Date(lastSent).getTime();
+  return Number.isFinite(lastSentAt) && Date.now() - lastSentAt < NEARBY_REMINDER_THROTTLE_MS;
+}
+
+async function markNearbyReminderSent(category) {
+  const throttleState = await getNearbyThrottleState();
+  throttleState[category] = new Date().toISOString();
+  await setNearbyThrottleState(throttleState);
+}
+
 export async function getLocationContextSettings() {
   try {
     const raw = await AsyncStorage.getItem(LOCATION_CONTEXT_SETTINGS_KEY);
@@ -208,6 +258,52 @@ export async function setNearbyReminderCategories(categories = {}) {
   });
 }
 
+export async function getCurrentForegroundLocation() {
+  if (!(await isLocationContextEnabled())) {
+    return result('disabled');
+  }
+
+  const permission = await getLocationPermissionStatus();
+  if (!permission.ok || permission.status !== 'granted') {
+    return result('permission_needed', { status: permission.status ?? 'unknown' });
+  }
+
+  try {
+    const location = await Location.getCurrentPositionAsync({
+      accuracy: Location.Accuracy.Balanced,
+    });
+    return {
+      ok: true,
+      location,
+    };
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[location-context] foreground location skipped:', error?.message ?? error);
+    }
+    return result('location_unavailable');
+  }
+}
+
+export function buildNearbyReminderOpportunity({
+  category,
+  placeName = null,
+  distanceMeters = null,
+  source = 'manual_test',
+} = {}) {
+  const normalizedCategory = normalizeCategory(category);
+  if (!normalizedCategory) {
+    return null;
+  }
+
+  const distance = Number(distanceMeters);
+  return {
+    category: normalizedCategory,
+    placeName: placeName ? String(placeName).trim().slice(0, 80) : null,
+    distanceMeters: Number.isFinite(distance) && distance >= 0 ? distance : null,
+    source: source === 'future_places_provider' ? 'future_places_provider' : 'manual_test',
+  };
+}
+
 export function inferLocationCategoryFromTask(task = {}) {
   const text = getTaskText(task);
   if (!text) {
@@ -245,6 +341,121 @@ export async function getNearbyReminderCandidates(tasks = []) {
     .filter(Boolean);
 
   return candidates;
+}
+
+export async function chooseBestNearbyReminderCandidate({ tasks = [], opportunity } = {}) {
+  const normalizedOpportunity =
+    opportunity && normalizeCategory(opportunity.category) ? opportunity : null;
+  if (!normalizedOpportunity) {
+    return null;
+  }
+
+  const candidates = await getNearbyReminderCandidates(tasks);
+  const matchingCandidates = candidates.filter(
+    (candidate) => candidate.category === normalizedOpportunity.category,
+  );
+  if (matchingCandidates.length === 0) {
+    return null;
+  }
+
+  const sorted = [...matchingCandidates].sort((a, b) => {
+    const taskA = tasks.find((task) => getTaskId(task) === a.taskId) ?? {};
+    const taskB = tasks.find((task) => getTaskId(task) === b.taskId) ?? {};
+    return taskTimingScore(taskB) - taskTimingScore(taskA);
+  });
+
+  return sorted[0] ?? null;
+}
+
+export async function sendNearbyReminderForCandidate({ candidate, opportunity } = {}) {
+  if (!candidate?.taskId || !opportunity?.category) {
+    return result('missing_candidate');
+  }
+
+  const category = normalizeCategory(opportunity.category);
+  if (!category) {
+    return result('invalid_category');
+  }
+
+  if (await isNearbyReminderThrottled(category)) {
+    trackEvent('nearby_reminder_throttled', {
+      category,
+      source: opportunity.source ?? 'manual_test',
+      result: 'throttled',
+    });
+    return result('throttled');
+  }
+
+  const title = opportunity.placeName ? `You're near ${opportunity.placeName}` : 'Nearby reminder';
+  const sendResult = await scheduleLocalNotification({
+    title,
+    body: 'Good time to handle this?',
+    trigger: null,
+    data: {
+      type: 'nearby_reminder',
+      category,
+      route: '/(app)',
+    },
+  });
+
+  if (!sendResult.ok) {
+    return sendResult.reason === 'permission_denied'
+      ? result('permission_needed')
+      : sendResult;
+  }
+
+  await markNearbyReminderSent(category);
+  trackEvent('nearby_reminder_sent', {
+    category,
+    source: opportunity.source ?? 'manual_test',
+    result: 'sent',
+  });
+  return { ok: true, id: sendResult.id };
+}
+
+export async function runNearbyReminderCheck({ tasks = [], opportunity } = {}) {
+  const normalizedOpportunity =
+    opportunity && normalizeCategory(opportunity.category) ? opportunity : null;
+  const category = normalizedOpportunity?.category ?? null;
+  const source = normalizedOpportunity?.source ?? 'manual_test';
+
+  trackEvent('nearby_reminder_check_ran', {
+    category,
+    source,
+    result: normalizedOpportunity ? 'started' : 'invalid_opportunity',
+  });
+
+  if (!normalizedOpportunity) {
+    return result('invalid_opportunity');
+  }
+
+  const settings = await getLocationContextSettings();
+  if (settings.enabled !== true) {
+    return result('disabled');
+  }
+
+  const locationPermission = await getLocationPermissionStatus();
+  if (!locationPermission.ok || locationPermission.status !== 'granted') {
+    return result('permission_needed');
+  }
+
+  const notificationPermission = await getNotificationPermissionStatus();
+  if (!notificationPermission.ok || notificationPermission.granted !== true) {
+    return result('permission_needed');
+  }
+
+  const candidate = await chooseBestNearbyReminderCandidate({ tasks, opportunity: normalizedOpportunity });
+  if (!candidate) {
+    return result('no_match');
+  }
+
+  trackEvent('nearby_reminder_candidate_matched', {
+    category,
+    source,
+    result: 'matched',
+  });
+
+  return sendNearbyReminderForCandidate({ candidate, opportunity: normalizedOpportunity });
 }
 
 export async function enableLocationContext() {

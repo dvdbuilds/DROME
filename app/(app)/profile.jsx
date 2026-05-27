@@ -9,6 +9,7 @@ import { fonts } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { trackEvent } from '@/utils/analytics';
 import { useAuth } from '@/utils/AuthContext';
+import { refreshBehavioralProfile } from '@/utils/behavioralProfile';
 import { resetFirstUseTipsForDev } from '@/utils/firstUseTips';
 import {
   buildNearbyReminderOpportunity,
@@ -36,6 +37,7 @@ export default function ProfileScreen() {
   const [copyStatus, setCopyStatus] = useState('');
   const [testReminderStatus, setTestReminderStatus] = useState('');
   const [smartReminderStatus, setSmartReminderStatus] = useState('');
+  const [behavioralProfileStatus, setBehavioralProfileStatus] = useState('');
   const [tipResetStatus, setTipResetStatus] = useState('');
   const [locationSettings, setLocationSettings] = useState(null);
   const [locationStatus, setLocationStatus] = useState('');
@@ -127,6 +129,20 @@ export default function ProfileScreen() {
     setSmartReminderStatus(
       result.ok
         ? `${result.taskScheduled + result.rhythmScheduled} scheduled`
+        : 'Refresh unavailable',
+    );
+  }
+
+  async function refreshDevBehavioralProfile() {
+    if (!userId) {
+      setBehavioralProfileStatus('Sign in first');
+      return;
+    }
+
+    const result = await refreshBehavioralProfile(userId);
+    setBehavioralProfileStatus(
+      result?.profile
+        ? `${Number(result.profile.completed_task_count ?? 0)} completed`
         : 'Refresh unavailable',
     );
   }
@@ -344,6 +360,13 @@ export default function ProfileScreen() {
                   onPress={refreshDevSmartReminders}>
                   <Text style={[styles.devButtonText, { color: colors.text }]}>
                     {smartReminderStatus || 'Refresh smart reminders'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.devButton, { borderColor: colors.border, backgroundColor: colors.background }]}
+                  onPress={refreshDevBehavioralProfile}>
+                  <Text style={[styles.devButtonText, { color: colors.text }]}>
+                    {behavioralProfileStatus || 'Refresh behavioral profile'}
                   </Text>
                 </Pressable>
                 <Pressable

@@ -60,6 +60,7 @@ import {
   scoreTaskForExecution,
   selectNextExecutableTask,
 } from '@/utils/executionEngine';
+import { getBehavioralProfile, refreshBehavioralProfileIfStale } from '@/utils/behavioralProfile';
 import {
   completeTask,
   getExecutionQueue,
@@ -200,6 +201,7 @@ export default function HomeScreen() {
   const [queue, setQueue] = useState([]);
   const [sessionState, setSessionState] = useState(null);
   const [executionMomentumState, setExecutionMomentumState] = useState(null);
+  const [behavioralProfile, setBehavioralProfile] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isAnimating, setIsAnimating] = useState(false);
   const [errorMessage, setErrorMessage] = useState(null);
@@ -233,9 +235,9 @@ export default function HomeScreen() {
         consecutiveSkips: sessionState?.consecutiveSkips ?? 0,
       },
       preferredWorkTime: profile?.preferred_work_time ?? null,
-      behavioralProfile: sessionState?.profile ?? profile,
+      behavioralProfile: behavioralProfile ?? sessionState?.profile ?? profile,
     }),
-    [executionMomentumState, profile, sessionState],
+    [behavioralProfile, executionMomentumState, profile, sessionState],
   );
   const preferredTask =
     selectNextExecutableTask(queue, executionContext) ??
@@ -293,6 +295,12 @@ export default function HomeScreen() {
     if (!user?.id) return;
     void restoreRecentWorkPeriods(user.id);
     void trackWorkActivity('app_opened', { userId: user.id });
+    void getBehavioralProfile(user.id).then((nextProfile) => {
+      if (nextProfile) setBehavioralProfile(nextProfile);
+    });
+    void refreshBehavioralProfileIfStale(user.id).then((result) => {
+      if (result?.profile) setBehavioralProfile(result.profile);
+    });
   }, [user?.id]);
 
   useEffect(() => {

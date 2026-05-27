@@ -7,6 +7,7 @@ import CoachMarkTour from '@/components/CoachMarkTour';
 import { fonts } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { useAuth } from '@/utils/AuthContext';
+import { getBehavioralProfile, getBehavioralProfileInsight } from '@/utils/behavioralProfile';
 import { getRecentWorkSummary, restoreGlobalProgress } from '@/utils/globalProgress';
 import { formatDuration, getFlowStateStats } from '@/utils/flowState';
 import { trackEvent } from '@/utils/analytics';
@@ -32,6 +33,7 @@ export default function InsightsScreen() {
   const [globalProgress, setGlobalProgress] = useState(null);
   const [recentWork, setRecentWork] = useState(null);
   const [flowStateStats, setFlowStateStats] = useState(null);
+  const [behavioralProfile, setBehavioralProfile] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
 
   const loadInsights = useCallback(async () => {
@@ -40,14 +42,16 @@ export default function InsightsScreen() {
       return;
     }
     setIsLoading(true);
-    const [nextProgress, nextRecentWork, nextFlowStateStats] = await Promise.all([
+    const [nextProgress, nextRecentWork, nextFlowStateStats, nextBehavioralProfile] = await Promise.all([
       restoreGlobalProgress(user.id),
       getRecentWorkSummary(user.id),
       getFlowStateStats(user.id),
+      getBehavioralProfile(user.id),
     ]);
     setGlobalProgress(nextProgress);
     setRecentWork(nextRecentWork);
     setFlowStateStats(nextFlowStateStats);
+    setBehavioralProfile(nextBehavioralProfile);
     setIsLoading(false);
     trackEvent('global_progress_viewed', {
       has_progress_data: hasProgressData(nextProgress),
@@ -86,6 +90,7 @@ export default function InsightsScreen() {
     },
   ];
   const hasFlowStateData = Number(flowStateStats?.flow_state_count_7d ?? 0) > 0;
+  const behavioralInsight = getBehavioralProfileInsight(behavioralProfile);
   const flowStateCards = [
     {
       label: 'Flow States this week',
@@ -152,6 +157,11 @@ export default function InsightsScreen() {
       )}
 
       <Text style={[styles.sectionTitle, { color: colors.text }]}>Recent work</Text>
+      {behavioralInsight ? (
+        <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+          <Text style={[styles.bodyText, { color: colors.textMuted }]}>{behavioralInsight}</Text>
+        </View>
+      ) : null}
       <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]}>
         <Text style={[styles.recentLine, { color: colors.text }]}>
           {Number(recentWork?.work_period_count ?? 0)} work periods this week

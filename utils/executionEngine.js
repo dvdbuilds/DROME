@@ -81,6 +81,10 @@ function preferredTimeMatches(preferredTime, now = new Date()) {
   return hour >= window[0] && hour < window[1];
 }
 
+function arrayIncludesNumber(values, number) {
+  return Array.isArray(values) && values.some((value) => Number(value) === number);
+}
+
 function isInactiveTask(task = {}) {
   const status = String(task.status ?? '').trim().toLowerCase();
   return (
@@ -364,6 +368,23 @@ export function scoreTaskForExecution(task = {}, context = {}) {
   if (task.category && context.behavioralProfile?.most_completed_category === task.category) {
     score += 4;
     reasons.push('profile_category_fit');
+  }
+
+  const profile = context.behavioralProfile ?? {};
+  const categorySkipRate = Number(profile.category_skip_rates?.[task.category]);
+  if (Number.isFinite(categorySkipRate)) {
+    if (categorySkipRate <= 0.25) {
+      score += 5;
+      reasons.push('profile_low_skip_category');
+    } else if (categorySkipRate >= 0.55 && momentum < 40) {
+      score -= 8;
+      reasons.push('profile_high_skip_category_low_momentum');
+    }
+  }
+
+  if (arrayIncludesNumber(profile.peak_hours, currentHour(now))) {
+    score += 5;
+    reasons.push('profile_peak_hour');
   }
 
   return { task, score, reasons };

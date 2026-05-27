@@ -961,7 +961,7 @@ export default function OnboardingIndex() {
               Dump what&apos;s on your mind.{'\n'}
               Pick one thing.{'\n'}
               Lock in alone or with people.{'\n'}
-              Build consistency without guilt.
+              Build consistency with less pressure.
             </Text>
             <Pressable
               style={stylesThemed.primary}

@@ -333,13 +333,6 @@ export default function HomeScreen() {
     void loadQueue();
   }, [loadQueue]);
 
-  useEffect(() => {
-    if (__DEV__) {
-      // TODO: Remove this temporary PostHog capture check before production.
-      trackEvent('analytics_test_event', { source: 'home_mount_dev_check' });
-    }
-  }, []);
-
   useEffect(
     () => () => {
       deferTimers.current.forEach((timer) => clearTimeout(timer));

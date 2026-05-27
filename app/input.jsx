@@ -18,6 +18,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/utils/AuthContext';
 import { trackTaskCreated } from '@/utils/analytics';
+import { buildCorrectionFromDraftChange, submitClassificationCorrection } from '@/utils/corrections';
 import {
   formatDateInput,
   formatDisplayDate,
@@ -254,6 +255,8 @@ export default function TaskInputScreen() {
         estimate: effectiveEstimate,
         estimated_minutes: effectiveEstimatedMinutes,
         preferred_time: effectivePreferredTime === 'exact' ? 'anytime' : effectivePreferredTime || 'anytime',
+        original_category: enriched?.category ?? null,
+        original_preferred_time: enriched?.preferred_time ?? null,
         due_time: effectivePreferredTime === 'exact' ? parseTimeInput(dueTime) : null,
         due_date: scheduleValidation.dueDate,
         schedule,
@@ -329,6 +332,16 @@ export default function TaskInputScreen() {
 
     try {
       await createTasksFromDrafts(rows, { userId: user.id, source: 'manual_input' });
+      validDrafts.forEach((draft) => {
+        const correction = buildCorrectionFromDraftChange({
+          source: 'manual_input',
+          originalDraft: draft,
+          updatedDraft: draft,
+        });
+        if (correction) {
+          void submitClassificationCorrection(correction);
+        }
+      });
       rows.forEach((task) => trackTaskCreated(user.id, task));
       savingRef.current = false;
       setIsSaving(false);

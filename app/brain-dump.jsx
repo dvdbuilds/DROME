@@ -41,6 +41,7 @@ import {
   normalizeTaskDueDate,
   parseTimeInput,
 } from '@/utils/dateTime';
+import { buildCorrectionFromDraftChange, submitClassificationCorrection } from '@/utils/corrections';
 import {
   analyzeAttachmentForTasks,
   getFileSizeBucket,
@@ -494,6 +495,8 @@ function emptyDraft() {
     difficulty: '3',
     estimated_minutes: null,
     preferred_time: 'anytime',
+    original_category: 'focus',
+    original_preferred_time: 'anytime',
     due_date: null,
     due_time: null,
   };
@@ -520,6 +523,7 @@ function taskToRhythmDraft(task) {
     duration_option: normalizeDurationOption(task.estimated_minutes),
     auto_surface: true,
     needs_breakdown: false,
+    original_preferred_time: task.original_preferred_time ?? task.preferred_time ?? 'anytime',
   };
 }
 
@@ -534,6 +538,8 @@ function rhythmToTaskDraft(rhythm) {
     estimated_minutes: rhythm.estimated_minutes ?? null,
     duration_option: normalizeDurationOption(rhythm.estimated_minutes),
     preferred_time: rhythm.preferred_time ?? 'anytime',
+    original_category: rhythm.original_category ?? rhythm.category ?? 'focus',
+    original_preferred_time: rhythm.original_preferred_time ?? rhythm.preferred_time ?? 'anytime',
     due_date: null,
     due_time: null,
   };
@@ -1263,12 +1269,21 @@ export default function BrainDumpScreen() {
       const tasks = taskItems.map((item) => {
         const exists = taskTitles.has(titleKey(item.title));
         hadDuplicates = hadDuplicates || exists;
-        return exists ? { ...item, selected: false, already_exists: true } : item;
+        const withPrediction = {
+          ...item,
+          original_category: item.original_category ?? item.category ?? null,
+          original_preferred_time: item.original_preferred_time ?? item.preferred_time ?? null,
+        };
+        return exists ? { ...withPrediction, selected: false, already_exists: true } : withPrediction;
       });
       const rhythms = rhythmItems.map((item) => {
         const exists = rhythmKeys.has(rhythmDuplicateKey(item));
         hadDuplicates = hadDuplicates || exists;
-        return exists ? { ...item, selected: false, already_exists: true } : item;
+        const withPrediction = {
+          ...item,
+          original_preferred_time: item.original_preferred_time ?? item.preferred_time ?? null,
+        };
+        return exists ? { ...withPrediction, selected: false, already_exists: true } : withPrediction;
       });
 
       return { tasks, rhythms, hadDuplicates };
@@ -1730,8 +1745,9 @@ export default function BrainDumpScreen() {
       return;
     }
 
-    const acceptedTasks = drafts
-      .filter((draft) => draft.selected && draft.title.trim())
+    const selectedTaskDrafts = drafts.filter((draft) => draft.selected && draft.title.trim());
+    const selectedRhythmDrafts = rhythmDrafts.filter((draft) => draft.selected && draft.title.trim());
+    const acceptedTasks = selectedTaskDrafts
       .map((draft) => ({
         title: draft.title.trim(),
         category: draft.category,
@@ -1746,8 +1762,7 @@ export default function BrainDumpScreen() {
         status: 'active',
         is_actionable: true,
       }));
-    const acceptedRhythms = rhythmDrafts
-      .filter((draft) => draft.selected && draft.title.trim())
+    const acceptedRhythms = selectedRhythmDrafts
       .map((draft) => ({
         title: draft.title.trim(),
         frequency: draft.frequency ?? 'daily',
@@ -1801,6 +1816,16 @@ export default function BrainDumpScreen() {
       if (acceptedTasks.length > 0) {
         await createTasksFromDrafts(acceptedTasks, { userId: user.id, source: draftSource });
       }
+      selectedTaskDrafts.forEach((draft) => {
+        const correction = buildCorrectionFromDraftChange({
+          source: draftSource === 'attachment_dump' ? 'task_review' : 'brain_dump',
+          originalDraft: draft,
+          updatedDraft: draft,
+        });
+        if (correction) {
+          void submitClassificationCorrection(correction);
+        }
+      });
       if (acceptedRhythms.length > 0) {
         const rhythmResults = [];
         for (let index = 0; index < acceptedRhythms.length; index += 1) {
@@ -1839,6 +1864,16 @@ export default function BrainDumpScreen() {
         if (failures.length > 0) {
           throw new Error(`${failures.length} rhythm${failures.length === 1 ? '' : 's'} could not be saved.`);
         }
+        selectedRhythmDrafts.forEach((draft) => {
+          const correction = buildCorrectionFromDraftChange({
+            source: draftSource === 'attachment_dump' ? 'task_review' : 'brain_dump',
+            originalDraft: draft,
+            updatedDraft: draft,
+          });
+          if (correction) {
+            void submitClassificationCorrection(correction);
+          }
+        });
       }
       const network = await NetInfo.fetch().catch(() => ({ isConnected: false }));
       if (draftSource === 'attachment_dump') {

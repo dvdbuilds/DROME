@@ -7,7 +7,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { fonts } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { useAuth } from '@/utils/AuthContext';
+import { getLocalItems, LOCAL_COLLECTIONS, materializeLocalItem } from '@/utils/localStore';
 import { scheduleDevTestReminder } from '@/utils/notifications';
+import { refreshSmartReminders } from '@/utils/smartReminders';
 import { getPremiumStatus, getRevenueCatDebugInfo } from '@/utils/subscription';
 
 export default function ProfileScreen() {
@@ -22,6 +24,7 @@ export default function ProfileScreen() {
   const [revenueCatDebug, setRevenueCatDebug] = useState(null);
   const [copyStatus, setCopyStatus] = useState('');
   const [testReminderStatus, setTestReminderStatus] = useState('');
+  const [smartReminderStatus, setSmartReminderStatus] = useState('');
 
   useEffect(() => {
     let isMounted = true;
@@ -70,6 +73,27 @@ export default function ProfileScreen() {
   async function sendTestReminder() {
     const result = await scheduleDevTestReminder();
     setTestReminderStatus(result.ok ? 'Reminder scheduled' : 'Reminder unavailable');
+  }
+
+  async function refreshDevSmartReminders() {
+    if (!userId) {
+      setSmartReminderStatus('Sign in first');
+      return;
+    }
+
+    const [localTasks, localRhythms] = await Promise.all([
+      getLocalItems(LOCAL_COLLECTIONS.tasks, userId),
+      getLocalItems(LOCAL_COLLECTIONS.rhythms, userId),
+    ]);
+    const result = await refreshSmartReminders({
+      tasks: localTasks.map(materializeLocalItem).filter(Boolean),
+      rhythms: localRhythms.map(materializeLocalItem).filter(Boolean),
+    });
+    setSmartReminderStatus(
+      result.ok
+        ? `${result.taskScheduled + result.rhythmScheduled} scheduled`
+        : 'Refresh unavailable',
+    );
   }
 
   const isPremiumUser = premiumStatus?.isPremium === true;
@@ -155,6 +179,13 @@ export default function ProfileScreen() {
                   onPress={sendTestReminder}>
                   <Text style={[styles.devButtonText, { color: colors.text }]}>
                     {testReminderStatus || 'Test reminder'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.devButton, { borderColor: colors.border, backgroundColor: colors.background }]}
+                  onPress={refreshDevSmartReminders}>
+                  <Text style={[styles.devButtonText, { color: colors.text }]}>
+                    {smartReminderStatus || 'Refresh smart reminders'}
                   </Text>
                 </Pressable>
               </View>

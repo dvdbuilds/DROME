@@ -508,6 +508,21 @@ export async function updateReminderPreferences(nextPreferences = {}) {
   return merged;
 }
 
+export async function areRemindersEnabled() {
+  const preferences = await getReminderPreferences();
+  return preferences.reminders_enabled === true;
+}
+
+export async function areTaskRemindersEnabled() {
+  const preferences = await getReminderPreferences();
+  return preferences.reminders_enabled === true && preferences.task_reminders_enabled === true;
+}
+
+export async function areRhythmRemindersEnabled() {
+  const preferences = await getReminderPreferences();
+  return preferences.reminders_enabled === true && preferences.rhythm_reminders_enabled === true;
+}
+
 export async function scheduleLocalNotification({ title, body, trigger, data = {} } = {}) {
   if (!title || !body) {
     return reasonResult('missing_content');

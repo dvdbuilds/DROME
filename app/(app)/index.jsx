@@ -52,6 +52,15 @@ import {
 import { getBreakdownSteps } from '@/utils/breakdown';
 import { getFriendlyErrorMessage } from '@/utils/errorMessages';
 import {
+  applyMomentumEvent,
+  getExecutionMomentumBucket,
+  getMomentumLabel,
+  getMomentumState,
+  normalizeDifficultyLevel,
+  scoreTaskForExecution,
+  selectNextExecutableTask,
+} from '@/utils/executionEngine';
+import {
   completeTask,
   getExecutionQueue,
   getSessionState,
@@ -190,6 +199,7 @@ export default function HomeScreen() {
 
   const [queue, setQueue] = useState([]);
   const [sessionState, setSessionState] = useState(null);
+  const [executionMomentumState, setExecutionMomentumState] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isAnimating, setIsAnimating] = useState(false);
   const [errorMessage, setErrorMessage] = useState(null);
@@ -209,15 +219,33 @@ export default function HomeScreen() {
   const sessionTrackedRef = useRef(false);
   const completedBreakdownTrackedRef = useRef(false);
   const breakdownTaskSignatureRef = useRef(null);
+  const selectedTaskTrackedRef = useRef(null);
 
   const cardTranslateX = useSharedValue(0);
   const cardOpacity = useSharedValue(1);
 
-  const preferredTask = selectNextTask(queue, profile, sessionState);
+  const executionContext = useMemo(
+    () => ({
+      now: new Date(),
+      momentumState: executionMomentumState ?? {
+        momentum: sessionState?.momentum ?? 20,
+        currentFloorLevel: sessionState?.difficultyLevel ?? 1,
+        consecutiveSkips: sessionState?.consecutiveSkips ?? 0,
+      },
+      preferredWorkTime: profile?.preferred_work_time ?? null,
+      behavioralProfile: sessionState?.profile ?? profile,
+    }),
+    [executionMomentumState, profile, sessionState],
+  );
+  const preferredTask =
+    selectNextExecutableTask(queue, executionContext) ??
+    selectNextTask(queue, profile, sessionState);
   const alternateQueue = skippedTaskId
     ? queue.filter((task) => task.id !== skippedTaskId)
     : queue;
-  const alternateTask = selectNextTask(alternateQueue, profile, sessionState);
+  const alternateTask =
+    selectNextExecutableTask(alternateQueue, executionContext) ??
+    selectNextTask(alternateQueue, profile, sessionState);
   const smartSelectedTask = smartSelection?.taskId
     ? queue.find((task) => task.id === smartSelection.taskId)
     : null;
@@ -246,6 +274,11 @@ export default function HomeScreen() {
   const durationSignal = currentTask
     ? getTaskDurationSignal(currentTask, profile, sessionState)
     : null;
+  const momentumValue = executionMomentumState?.momentum ?? sessionState?.momentum ?? 20;
+  const momentumLabel = getMomentumLabel(momentumValue);
+  const selectedTaskScore = currentTask
+    ? Math.round(scoreTaskForExecution(currentTask, executionContext).score)
+    : null;
 
   useEffect(() => {
     if (__DEV__) {
@@ -261,6 +294,25 @@ export default function HomeScreen() {
     void restoreRecentWorkPeriods(user.id);
     void trackWorkActivity('app_opened', { userId: user.id });
   }, [user?.id]);
+
+  useEffect(() => {
+    if (!currentTask?.id) {
+      return;
+    }
+    const signature = `${currentTask.id}:${momentumValue}:${executionMomentumState?.currentFloorLevel ?? 'floor'}`;
+    if (selectedTaskTrackedRef.current === signature) {
+      return;
+    }
+    selectedTaskTrackedRef.current = signature;
+    trackEvent('execution_task_selected', {
+      difficulty_level: normalizeDifficultyLevel(currentTask),
+      momentum_bucket: getExecutionMomentumBucket(momentumValue),
+      source: currentTask.source ?? currentTask.type ?? 'task',
+      category: currentTask.category ?? null,
+      has_due_date: Boolean(currentTask.due_date),
+      preferred_time: currentTask.preferred_time ?? null,
+    });
+  }, [currentTask, executionMomentumState?.currentFloorLevel, momentumValue]);
 
   useEffect(() => {
     if (!user?.id) return undefined;
@@ -295,6 +347,7 @@ export default function HomeScreen() {
         getExecutionQueue(user.id),
         getSessionState(user.id),
       ]);
+      const nextMomentumState = await getMomentumState();
 
       if (__DEV__) {
         if (__DEV__) console.log('[home] fetched task count:', tasks.length);
@@ -304,7 +357,14 @@ export default function HomeScreen() {
         });
       }
       setQueue(tasks);
-      setSessionState(nextSessionState);
+      const effectiveSessionState = {
+        ...nextSessionState,
+        momentum: nextMomentumState.momentum,
+        consecutiveSkips: nextMomentumState.consecutiveSkips,
+        difficultyLevel: nextMomentumState.currentFloorLevel,
+      };
+      setSessionState(effectiveSessionState);
+      setExecutionMomentumState(nextMomentumState);
       trackHomeOpened(user.id, {
         has_active_item: tasks.length > 0,
         active_item_type: tasks[0]?.type ?? null,
@@ -317,7 +377,7 @@ export default function HomeScreen() {
         sessionTrackedRef.current = true;
       }
       setSkippedTaskId((id) => (tasks.some((task) => task.id !== id) ? id : null));
-      return { tasks, session: nextSessionState };
+      return { tasks, session: effectiveSessionState };
     } catch (error) {
       if (__DEV__) {
         if (__DEV__) console.log('[home] fetch error:', error?.message ?? error);
@@ -530,12 +590,25 @@ export default function HomeScreen() {
   }, [breakdownSteps, breakdownTaskId, user?.id]);
 
   const toggleBreakdownStep = useCallback((stepId) => {
+    const existingStep = breakdownSteps.find((step) => step.id === stepId);
+    if (existingStep && !existingStep.completed && currentTask) {
+      void applyMomentumEvent('micro_step_completed', currentTask)
+        .then((state) => {
+          setExecutionMomentumState(state);
+          setSessionState((previous) => ({ ...(previous ?? {}), momentum: state.momentum }));
+        })
+        .catch((error) => {
+          if (__DEV__) {
+            console.warn('[execution-engine] micro-step momentum skipped:', error?.message ?? error);
+          }
+        });
+    }
     setBreakdownSteps((steps) =>
       steps.map((step) =>
         step.id === stepId ? { ...step, completed: !step.completed } : step,
       ),
     );
-  }, []);
+  }, [breakdownSteps, currentTask]);
 
   const finishTaskAction = useCallback(
     async (action) => {
@@ -555,6 +628,24 @@ export default function HomeScreen() {
             ...(state ?? {}),
             momentum: result.momentum,
           }));
+        }
+
+        try {
+          const nextMomentumState = await applyMomentumEvent(
+            action === 'complete' ? 'task_completed' : 'task_skipped',
+            currentTask,
+          );
+          setExecutionMomentumState(nextMomentumState);
+          setSessionState((state) => ({
+            ...(state ?? {}),
+            momentum: nextMomentumState.momentum,
+            consecutiveSkips: nextMomentumState.consecutiveSkips,
+            difficultyLevel: nextMomentumState.currentFloorLevel,
+          }));
+        } catch (momentumError) {
+          if (__DEV__) {
+            console.warn('[execution-engine] momentum update skipped:', momentumError?.message ?? momentumError);
+          }
         }
 
         if (action === 'complete') {
@@ -942,6 +1033,11 @@ export default function HomeScreen() {
           fontWeight: '600',
           letterSpacing: 1.2,
           color: UI.faint,
+        },
+        momentumHeader: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
           marginBottom: 8,
         },
         momentumRow: {
@@ -969,6 +1065,18 @@ export default function HomeScreen() {
           color: UI.blue2,
           minWidth: 32,
           textAlign: 'right',
+        },
+        momentumStateText: {
+          fontFamily: TYPE.medium,
+          fontSize: 11,
+          fontWeight: '600',
+          color: UI.blue2,
+        },
+        executionDebugText: {
+          fontFamily: TYPE.sans,
+          fontSize: 10,
+          color: UI.faint,
+          marginTop: 4,
         },
         contextLabel: {
           fontFamily: TYPE.medium,
@@ -1555,6 +1663,28 @@ export default function HomeScreen() {
         <Animated.View entering={FadeInUp.duration(400).delay(40)} style={stylesThemed.greetingBlock}>
           <Text style={stylesThemed.greeting}>Good evening.</Text>
           <Text style={stylesThemed.greetingSub}>{"Let's get one important thing done."}</Text>
+        </Animated.View>
+
+        <Animated.View entering={FadeInUp.duration(400).delay(90)} style={stylesThemed.section}>
+          <View style={stylesThemed.momentumHeader}>
+            <Text style={stylesThemed.momentumLabel}>Momentum</Text>
+            <Text style={stylesThemed.momentumStateText}>{momentumLabel}</Text>
+          </View>
+          <View style={stylesThemed.momentumRow}>
+            <View style={stylesThemed.momentumTrack}>
+              <View
+                style={[
+                  stylesThemed.momentumFill,
+                  { width: `${Math.max(4, Math.min(100, momentumValue))}%` },
+                ]}
+              />
+            </View>
+          </View>
+          {__DEV__ && currentTask ? (
+            <Text style={stylesThemed.executionDebugText}>
+              Level {normalizeDifficultyLevel(currentTask)} · score {selectedTaskScore}
+            </Text>
+          ) : null}
         </Animated.View>
 
         <View style={stylesThemed.spacer} />

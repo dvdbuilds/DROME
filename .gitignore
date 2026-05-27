@@ -38,6 +38,10 @@ yarn-error.*
 # typescript
 *.tsbuildinfo
 
+# Python
+__pycache__/
+*.py[cod]
+
 # generated native folders
 /ios
 /android
@@ -45,3 +49,10 @@ yarn-error.*
 # Supabase local
 supabase/.branches
 supabase/.temp
+
+# Retraining pipeline generated artifacts
+data/*.csv
+models/*.joblib
+models/SKIP_UPLOAD
+models/validation_report.json
+models/training_metadata.json

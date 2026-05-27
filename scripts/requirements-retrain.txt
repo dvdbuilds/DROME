@@ -1,0 +1,7 @@
+pandas
+supabase
+scikit-learn
+transformers
+tensorflow
+numpy
+joblib

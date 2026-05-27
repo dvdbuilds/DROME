@@ -727,7 +727,11 @@ export default function OnboardingIndex() {
     trackEvent('onboarding_notifications_prompted', { accepted: allow });
     try {
       if (allow) {
-        await requestNotificationPermission();
+        const permissionResult = await requestNotificationPermission();
+        if (__DEV__ && !permissionResult?.ok) {
+          const reason = 'reason' in permissionResult ? permissionResult.reason : 'not_granted';
+          console.warn('[onboarding] notification permission skipped:', reason);
+        }
       }
       await completeOnboarding(finalOnboardingDestination);
     } finally {

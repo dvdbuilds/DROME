@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { fonts } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { useAuth } from '@/utils/AuthContext';
+import { scheduleDevTestReminder } from '@/utils/notifications';
 import { getPremiumStatus, getRevenueCatDebugInfo } from '@/utils/subscription';
 
 export default function ProfileScreen() {
@@ -20,6 +21,7 @@ export default function ProfileScreen() {
   const [developerOpen, setDeveloperOpen] = useState(false);
   const [revenueCatDebug, setRevenueCatDebug] = useState(null);
   const [copyStatus, setCopyStatus] = useState('');
+  const [testReminderStatus, setTestReminderStatus] = useState('');
 
   useEffect(() => {
     let isMounted = true;
@@ -63,6 +65,11 @@ export default function ProfileScreen() {
     if (!appUserID) return;
     await Clipboard.setStringAsync(appUserID);
     setCopyStatus('Copied');
+  }
+
+  async function sendTestReminder() {
+    const result = await scheduleDevTestReminder();
+    setTestReminderStatus(result.ok ? 'Reminder scheduled' : 'Reminder unavailable');
   }
 
   const isPremiumUser = premiumStatus?.isPremium === true;
@@ -142,6 +149,13 @@ export default function ProfileScreen() {
                   ]}
                   onPress={copyRevenueCatId}>
                   <Text style={[styles.devButtonText, { color: colors.text }]}>{copyStatus || 'Copy ID'}</Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.devButton, { borderColor: colors.border, backgroundColor: colors.background }]}
+                  onPress={sendTestReminder}>
+                  <Text style={[styles.devButtonText, { color: colors.text }]}>
+                    {testReminderStatus || 'Test reminder'}
+                  </Text>
                 </Pressable>
               </View>
             </>
@@ -240,6 +254,7 @@ const styles = StyleSheet.create({
   },
   devActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 10,
     marginTop: 12,
   },

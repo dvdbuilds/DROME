@@ -7,13 +7,17 @@ import { Platform } from 'react-native';
 
 import { addToEventQueue } from './sync';
 import { supabase } from './supabase';
-import { trackNotificationSent, trackNotificationTapped } from './analytics';
+import { trackEvent, trackNotificationSent, trackNotificationTapped } from './analytics';
 
 const DENIAL_KEY = 'notification_permission_denied_at';
 const DENIAL_SESSION_KEY = 'notification_permission_denied_session_count';
 const SESSION_COUNT_KEY = 'app_session_count';
 const LAST_NUDGE_KEY = 'last_push_nudge_at';
 const DAILY_CHECK_TASK = 'drome-daily-notification-check';
+export const REMINDER_CHANNEL_ID = 'drome-reminders';
+const REMINDER_PREFS_KEY = 'drome_reminder_preferences';
+const SCHEDULED_REMINDERS_KEY = 'drome_scheduled_reminders';
+const PREFERRED_WORK_TIME_KEY = 'preferred_work_time';
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const FOUR_HOURS_MS = 4 * 60 * 60 * 1000;
 
@@ -21,6 +25,17 @@ let notificationResponseSubscription = null;
 let dailyCheckTaskDefined = false;
 let dailyCheckRegistered = false;
 let didTrackNotificationSession = false;
+let reminderChannelReady = false;
+
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowAlert: true,
+    shouldPlaySound: false,
+    shouldSetBadge: false,
+    shouldShowBanner: true,
+    shouldShowList: true,
+  }),
+});
 
 async function getStoredNumber(key) {
   const raw = await AsyncStorage.getItem(key);
@@ -149,16 +164,234 @@ function shouldSkipBackgroundRegistration() {
   return Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
 }
 
+function permissionResult(raw) {
+  return {
+    ok: true,
+    granted: Boolean(raw?.granted || raw?.status === 'granted'),
+    status: raw?.status ?? 'undetermined',
+    canAskAgain: raw?.canAskAgain ?? true,
+  };
+}
+
+function reasonResult(reason, extra = {}) {
+  return { ...extra, ok: false, reason };
+}
+
+function timeContextBucket(value) {
+  const normalized = String(value ?? '').toLowerCase();
+  if (['morning', 'afternoon', 'evening', 'night'].includes(normalized)) {
+    return normalized;
+  }
+  return null;
+}
+
+function fallbackHourForPreferredTime(value) {
+  switch (timeContextBucket(value)) {
+    case 'morning':
+      return 9;
+    case 'afternoon':
+      return 14;
+    case 'evening':
+      return 18;
+    case 'night':
+      return 21;
+    default:
+      return null;
+  }
+}
+
+function parseTimeParts(value) {
+  if (typeof value !== 'string') {
+    return null;
+  }
+
+  const match = value.trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) {
+    return null;
+  }
+
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+    return null;
+  }
+
+  return { hour, minute };
+}
+
+function nextDateForHour(hour, minute = 0) {
+  const date = new Date();
+  date.setHours(hour, minute, 0, 0);
+  if (date.getTime() <= Date.now() + 30 * 1000) {
+    date.setDate(date.getDate() + 1);
+  }
+  return date;
+}
+
+function dateFromTaskTiming(task = {}, fallbackPreferredTime = null) {
+  const dueDate = task.due_date ? new Date(task.due_date) : null;
+  const dueDateValid = dueDate && !Number.isNaN(dueDate.getTime());
+  const dueTime = parseTimeParts(task.due_time);
+
+  if (dueDateValid && dueTime) {
+    dueDate.setHours(dueTime.hour, dueTime.minute, 0, 0);
+    return dueDate.getTime() > Date.now() + 30 * 1000 ? dueDate : null;
+  }
+
+  if (dueDateValid) {
+    const preferredHour = fallbackHourForPreferredTime(task.preferred_time) ?? 9;
+    dueDate.setHours(preferredHour, 0, 0, 0);
+    return dueDate.getTime() > Date.now() + 30 * 1000 ? dueDate : null;
+  }
+
+  const preferredHour = fallbackHourForPreferredTime(task.preferred_time ?? fallbackPreferredTime);
+  return preferredHour == null ? null : nextDateForHour(preferredHour);
+}
+
+function dateFromRhythmTiming(rhythm = {}, fallbackPreferredTime = null) {
+  const scheduledTime = parseTimeParts(rhythm.scheduled_time);
+  if (scheduledTime) {
+    return nextDateForHour(scheduledTime.hour, scheduledTime.minute);
+  }
+
+  const preferredHour = fallbackHourForPreferredTime(rhythm.preferred_time ?? fallbackPreferredTime);
+  return preferredHour == null ? null : nextDateForHour(preferredHour);
+}
+
+function notificationKey(prefix, entity) {
+  const id = entity?.id ?? entity?.remote_id ?? entity?.local_id ?? null;
+  return id ? `${prefix}:${id}` : null;
+}
+
+function notificationTypeFromKey(key) {
+  if (key?.startsWith('rhythm:')) return 'rhythm_reminder';
+  if (key?.startsWith('task:')) return 'task_reminder';
+  return 'drome_reminder';
+}
+
+function normalizeTrigger(trigger) {
+  if (!trigger) {
+    return null;
+  }
+
+  const withChannel = (value) =>
+    Platform.OS === 'android' && value && typeof value === 'object'
+      ? { ...value, channelId: value.channelId ?? REMINDER_CHANNEL_ID }
+      : value;
+
+  const triggerTypes = Notifications.SchedulableTriggerInputTypes ?? {};
+  if (trigger instanceof Date) {
+    return withChannel(
+      triggerTypes.DATE ? { type: triggerTypes.DATE, date: trigger } : trigger,
+    );
+  }
+
+  if (typeof trigger === 'object') {
+    if (trigger.date instanceof Date || typeof trigger.date === 'string') {
+      const date = trigger.date instanceof Date ? trigger.date : new Date(trigger.date);
+      return withChannel(triggerTypes.DATE ? { ...trigger, type: triggerTypes.DATE, date } : trigger);
+    }
+    if (Number.isFinite(Number(trigger.seconds))) {
+      return withChannel(
+        triggerTypes.TIME_INTERVAL
+          ? {
+              ...trigger,
+              type: triggerTypes.TIME_INTERVAL,
+              seconds: Math.max(1, Number(trigger.seconds)),
+            }
+          : trigger,
+      );
+    }
+  }
+
+  return withChannel(trigger);
+}
+
+function triggerFromDate(date) {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
+    return null;
+  }
+
+  if (date.getTime() <= Date.now() + 30 * 1000) {
+    return null;
+  }
+
+  return normalizeTrigger({ date });
+}
+
+async function readReminderRegistry() {
+  try {
+    const raw = await AsyncStorage.getItem(SCHEDULED_REMINDERS_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+async function writeReminderRegistry(registry) {
+  await AsyncStorage.setItem(SCHEDULED_REMINDERS_KEY, JSON.stringify(registry ?? {}));
+}
+
+async function rememberScheduledNotification(key, notificationId) {
+  if (!key || !notificationId) {
+    return;
+  }
+
+  const registry = await readReminderRegistry();
+  registry[key] = notificationId;
+  await writeReminderRegistry(registry);
+}
+
+async function removeScheduledNotificationKey(key) {
+  if (!key) {
+    return;
+  }
+
+  const registry = await readReminderRegistry();
+  delete registry[key];
+  await writeReminderRegistry(registry);
+}
+
+async function cancelRegisteredNotification(key) {
+  const registry = await readReminderRegistry();
+  const notificationId = registry[key];
+  if (notificationId) {
+    await Notifications.cancelScheduledNotificationAsync(notificationId);
+    delete registry[key];
+    await writeReminderRegistry(registry);
+  }
+}
+
+function safeNotificationData(data = {}) {
+  return Object.fromEntries(
+    Object.entries(data).filter(([key, value]) => {
+      const normalizedKey = String(key).toLowerCase();
+      return (
+        value !== undefined &&
+        value !== null &&
+        !['title', 'text', 'body', 'message', 'commitment', 'display_name'].includes(normalizedKey)
+      );
+    }),
+  );
+}
+
 export async function requestNotificationPermission() {
   try {
+    trackEvent('notification_permission_requested');
     const current = await Notifications.getPermissionsAsync();
     if (current.granted) {
-      return true;
+      trackEvent('notification_permission_granted', { source: 'existing' });
+      await updateReminderPreferences({ reminders_enabled: true });
+      await ensureReminderNotificationChannel();
+      return permissionResult(current);
     }
 
     const isDenied = current.status === 'denied' || current.canAskAgain === false;
     if (isDenied && !(await canAskAgainAfterDenial())) {
-      return false;
+      trackEvent('notification_permission_denied', { reason: 'recently_denied' });
+      await updateReminderPreferences({ reminders_enabled: false });
+      return reasonResult('recently_denied', permissionResult(current));
     }
 
     const next = await Notifications.requestPermissionsAsync();
@@ -168,15 +401,243 @@ export async function requestNotificationPermission() {
         DENIAL_SESSION_KEY,
         String(await getStoredNumber(SESSION_COUNT_KEY)),
       );
-      return false;
+      trackEvent('notification_permission_denied', { reason: next.status ?? 'denied' });
+      await updateReminderPreferences({ reminders_enabled: false });
+      return reasonResult('permission_denied', permissionResult(next));
     }
 
-    return true;
+    trackEvent('notification_permission_granted', { source: 'request' });
+    await updateReminderPreferences({ reminders_enabled: true });
+    await ensureReminderNotificationChannel();
+    return permissionResult(next);
   } catch (error) {
     if (__DEV__) {
       console.warn('[notifications] permission request skipped:', error?.message ?? error);
     }
-    return false;
+    return reasonResult('permission_error', { message: error?.message ?? 'Could not request notifications.' });
+  }
+}
+
+export async function getNotificationPermissionStatus() {
+  try {
+    const status = await Notifications.getPermissionsAsync();
+    return permissionResult(status);
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[notifications] permission status skipped:', error?.message ?? error);
+    }
+    return reasonResult('permission_status_error', {
+      message: error?.message ?? 'Could not read notification permission.',
+    });
+  }
+}
+
+export async function ensureReminderNotificationChannel() {
+  if (Platform.OS !== 'android') {
+    return { ok: true, skipped: true };
+  }
+
+  if (reminderChannelReady) {
+    return { ok: true };
+  }
+
+  try {
+    await Notifications.setNotificationChannelAsync(REMINDER_CHANNEL_ID, {
+      name: 'DROME Reminders',
+      importance: Notifications.AndroidImportance.DEFAULT,
+      sound: 'default',
+      vibrationPattern: [0, 250, 250, 250],
+      lightColor: '#F7F5F2',
+    });
+    reminderChannelReady = true;
+    return { ok: true };
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[notifications] reminder channel skipped:', error?.message ?? error);
+    }
+    return reasonResult('channel_error', {
+      message: error?.message ?? 'Could not create notification channel.',
+    });
+  }
+}
+
+export async function getReminderPreferences() {
+  const permission = await getNotificationPermissionStatus();
+  let stored = {};
+
+  try {
+    const raw = await AsyncStorage.getItem(REMINDER_PREFS_KEY);
+    stored = raw ? JSON.parse(raw) : {};
+  } catch {
+    stored = {};
+  }
+
+  const preferredWorkTime =
+    stored.preferred_work_time ??
+    timeContextBucket(await AsyncStorage.getItem(PREFERRED_WORK_TIME_KEY)) ??
+    null;
+
+  return {
+    reminders_enabled: stored.reminders_enabled ?? Boolean(permission.ok && permission.granted),
+    preferred_work_time: preferredWorkTime,
+    quiet_hours_start: stored.quiet_hours_start ?? null,
+    quiet_hours_end: stored.quiet_hours_end ?? null,
+    rhythm_reminders_enabled: stored.rhythm_reminders_enabled ?? true,
+    task_reminders_enabled: stored.task_reminders_enabled ?? true,
+  };
+}
+
+export async function updateReminderPreferences(nextPreferences = {}) {
+  const current = await getReminderPreferences().catch(() => ({
+    reminders_enabled: false,
+    preferred_work_time: null,
+    quiet_hours_start: null,
+    quiet_hours_end: null,
+    rhythm_reminders_enabled: true,
+    task_reminders_enabled: true,
+  }));
+  const merged = {
+    ...current,
+    ...nextPreferences,
+    preferred_work_time:
+      nextPreferences.preferred_work_time === undefined
+        ? current.preferred_work_time
+        : timeContextBucket(nextPreferences.preferred_work_time),
+  };
+  await AsyncStorage.setItem(REMINDER_PREFS_KEY, JSON.stringify(merged));
+  return merged;
+}
+
+export async function scheduleLocalNotification({ title, body, trigger, data = {} } = {}) {
+  if (!title || !body) {
+    return reasonResult('missing_content');
+  }
+
+  const permission = await getNotificationPermissionStatus();
+  if (!permission.ok || !permission.granted) {
+    return reasonResult('permission_denied');
+  }
+
+  const normalizedTrigger = normalizeTrigger(trigger);
+  if (trigger && !normalizedTrigger) {
+    return reasonResult('invalid_trigger');
+  }
+
+  const channel = await ensureReminderNotificationChannel();
+  if (!channel.ok) {
+    return channel;
+  }
+
+  try {
+    const id = await Notifications.scheduleNotificationAsync({
+      content: {
+        title,
+        body,
+        sound: 'default',
+        data: {
+          source: 'drome',
+          channelId: REMINDER_CHANNEL_ID,
+          ...safeNotificationData(data),
+        },
+      },
+      trigger: normalizedTrigger,
+    });
+    trackEvent('drome_notification_scheduled', {
+      reminder_type: data?.type ?? 'local',
+      has_trigger: Boolean(normalizedTrigger),
+    });
+    return { ok: true, id };
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[notifications] schedule failed:', error?.message ?? error);
+    }
+    return reasonResult('schedule_failed', {
+      message: error?.message ?? 'Could not schedule notification.',
+    });
+  }
+}
+
+export async function cancelNotification(notificationId) {
+  if (!notificationId) {
+    return reasonResult('missing_notification_id');
+  }
+
+  try {
+    await Notifications.cancelScheduledNotificationAsync(notificationId);
+    const registry = await readReminderRegistry();
+    const matchingKey = Object.entries(registry).find(([, id]) => id === notificationId)?.[0];
+    if (matchingKey) {
+      await removeScheduledNotificationKey(matchingKey);
+    }
+    return { ok: true };
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[notifications] cancel failed:', error?.message ?? error);
+    }
+    return reasonResult('cancel_failed', { message: error?.message ?? 'Could not cancel reminder.' });
+  }
+}
+
+export async function cancelNotificationsByPrefix(prefix) {
+  if (!prefix) {
+    return reasonResult('missing_prefix');
+  }
+
+  try {
+    const registry = await readReminderRegistry();
+    const matches = Object.entries(registry).filter(([key]) => key.startsWith(prefix));
+    await Promise.all(
+      matches.map(([, id]) => Notifications.cancelScheduledNotificationAsync(id).catch(() => null)),
+    );
+    for (const [key] of matches) {
+      delete registry[key];
+    }
+    await writeReminderRegistry(registry);
+    return { ok: true, cancelledCount: matches.length };
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[notifications] cancel by prefix failed:', error?.message ?? error);
+    }
+    return reasonResult('cancel_prefix_failed', {
+      message: error?.message ?? 'Could not cancel reminders.',
+    });
+  }
+}
+
+export async function cancelAllDromeNotifications() {
+  try {
+    const registry = await readReminderRegistry();
+    await Promise.all(
+      Object.values(registry).map((id) =>
+        Notifications.cancelScheduledNotificationAsync(id).catch(() => null),
+      ),
+    );
+    await writeReminderRegistry({});
+    return { ok: true, cancelledCount: Object.keys(registry).length };
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[notifications] cancel all failed:', error?.message ?? error);
+    }
+    return reasonResult('cancel_all_failed', {
+      message: error?.message ?? 'Could not cancel reminders.',
+    });
+  }
+}
+
+export async function openNotificationSettingsIfAvailable() {
+  try {
+    if (typeof Linking.openSettings === 'function') {
+      await Linking.openSettings();
+      return { ok: true };
+    }
+    return reasonResult('settings_unavailable');
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[notifications] settings open failed:', error?.message ?? error);
+    }
+    return reasonResult('settings_error', {
+      message: error?.message ?? 'Could not open notification settings.',
+    });
   }
 }
 
@@ -260,7 +721,7 @@ export function generateNudgeCopy(
   if (isPeakHour(userProfile, hour) && (task?.skip_count ?? 0) >= 3) {
     return {
       title: 'DROME',
-      body: `Your best hour. ${title} - you've passed on this ${task.skip_count} times.`,
+      body: 'Your best hour. Good time to handle this?',
     };
   }
 
@@ -275,6 +736,105 @@ export function generateNudgeCopy(
     title: 'DROME',
     body: `${title} is still there.`,
   };
+}
+
+async function scheduleEntityReminder({ entity, keyPrefix, date, title, body, data }) {
+  const key = notificationKey(keyPrefix, entity);
+  if (!key) {
+    return reasonResult('missing_entity_id');
+  }
+
+  const trigger = triggerFromDate(date);
+  if (!trigger) {
+    return reasonResult('missing_time');
+  }
+
+  await cancelRegisteredNotification(key).catch(() => null);
+  const result = await scheduleLocalNotification({
+    title,
+    body,
+    trigger,
+    data: {
+      type: notificationTypeFromKey(key),
+      reminder_key: key,
+      ...data,
+    },
+  });
+
+  if (result.ok) {
+    await rememberScheduledNotification(key, result.id);
+  }
+
+  return result;
+}
+
+export async function scheduleRhythmReminder(rhythm = {}) {
+  const preferences = await getReminderPreferences();
+  if (!preferences.reminders_enabled || !preferences.rhythm_reminders_enabled) {
+    return reasonResult('reminders_disabled');
+  }
+
+  const date = dateFromRhythmTiming(rhythm, preferences.preferred_work_time);
+  if (!date) {
+    return reasonResult('missing_time');
+  }
+
+  return scheduleEntityReminder({
+    entity: rhythm,
+    keyPrefix: 'rhythm',
+    date,
+    title: 'Rhythm check-in',
+    body: 'Good time to keep your rhythm?',
+    data: {
+      rhythm_id: rhythm.id ?? rhythm.remote_id ?? rhythm.local_id ?? null,
+      route: '/(app)/rhythms',
+    },
+  });
+}
+
+export async function scheduleTaskReminder(task = {}) {
+  const preferences = await getReminderPreferences();
+  if (!preferences.reminders_enabled || !preferences.task_reminders_enabled) {
+    return reasonResult('reminders_disabled');
+  }
+
+  const date = dateFromTaskTiming(task);
+  if (!date) {
+    return reasonResult('missing_time');
+  }
+
+  return scheduleEntityReminder({
+    entity: task,
+    keyPrefix: 'task',
+    date,
+    title: 'DROME reminder',
+    body: 'Good time to handle this?',
+    data: {
+      task_id: task.id ?? task.remote_id ?? task.local_id ?? null,
+      route: '/(app)',
+    },
+  });
+}
+
+export async function scheduleDevTestReminder() {
+  if (!__DEV__) {
+    return reasonResult('dev_only');
+  }
+
+  const current = await getNotificationPermissionStatus();
+  if (!current.ok || !current.granted) {
+    const requested = await requestNotificationPermission();
+    if (!requested.ok || !requested.granted) {
+      return reasonResult('permission_denied');
+    }
+  }
+
+  return scheduleLocalNotification({
+    title: 'DROME reminder',
+    body: 'Test reminder from DROME.',
+    trigger: { seconds: 5 },
+    data: { type: 'dev_test_reminder', route: '/(app)' },
+  });
 }
 
 async function evaluateAndRequestNudge() {
@@ -414,16 +974,28 @@ export function initNotificationListeners(router) {
       const content = response.notification.request.content;
       const data = content.data ?? {};
       const taskId = data.taskId ?? data.task_id;
+      const reminderType = data.type ?? data.reminder_type ?? null;
 
-      if (taskId) {
+      trackEvent('drome_notification_opened', {
+        reminder_type: reminderType ?? (taskId ? 'task_reminder' : 'unknown'),
+      });
+
+      if (reminderType === 'rhythm_reminder') {
+        router.push('/(app)/rhythms');
+      } else if (taskId || reminderType === 'task_reminder') {
         router.push({
           pathname: '/(app)',
-          params: { focusTaskId: String(taskId) },
+          params: taskId ? { focusTaskId: String(taskId) } : {},
         });
       } else {
         const route = data.route ?? data.url ?? data.deepLink;
         if (typeof route === 'string') {
-          handleDeepLink(route, router);
+          const handled = handleDeepLink(route, router);
+          if (!handled && route.startsWith('/')) {
+            router.push(route);
+          }
+        } else {
+          router.push('/(app)');
         }
       }
 
@@ -443,4 +1015,8 @@ export function initNotificationListeners(router) {
     notificationResponseSubscription?.remove();
     notificationResponseSubscription = null;
   };
+}
+
+export function registerNotificationHandlers(router) {
+  return initNotificationListeners(router);
 }

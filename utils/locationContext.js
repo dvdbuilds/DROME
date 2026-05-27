@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Location from 'expo-location';
 
 import { trackEvent } from './analytics';
 
@@ -24,12 +25,29 @@ const DEFAULT_CATEGORIES = {
   errands: true,
 };
 
+const ALL_CATEGORIES_ENABLED = Object.fromEntries(
+  LOCATION_CONTEXT_CATEGORIES.map((category) => [category, true]),
+);
+
 const DEFAULT_SETTINGS = {
   enabled: false,
   permission_status: 'unknown',
   categories_enabled: DEFAULT_CATEGORIES,
   last_permission_prompt_at: null,
 };
+
+function normalizePermissionStatus(status) {
+  if (status === Location.PermissionStatus.GRANTED || status === 'granted') {
+    return 'granted';
+  }
+  if (status === Location.PermissionStatus.DENIED || status === 'denied') {
+    return 'denied';
+  }
+  if (status === 'limited') {
+    return 'limited';
+  }
+  return 'unknown';
+}
 
 const CATEGORY_PATTERNS = [
   {
@@ -125,18 +143,53 @@ export async function isLocationContextEnabled() {
 }
 
 export async function getLocationPermissionStatus() {
-  // TODO: Install and wire expo-location before requesting foreground location permission.
-  return result('location_unavailable', { status: 'unknown' });
+  try {
+    const permission = await Location.getForegroundPermissionsAsync();
+    return {
+      ok: true,
+      status: normalizePermissionStatus(permission.status),
+      canAskAgain: permission.canAskAgain ?? true,
+      granted: permission.granted === true,
+    };
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[location-context] permission status skipped:', error?.message ?? error);
+    }
+    return result('location_unavailable', { status: 'unknown' });
+  }
 }
 
 export async function requestLocationContextPermission() {
   trackEvent('location_permission_requested');
-  const next = await updateLocationContextSettings({
-    enabled: false,
-    permission_status: 'unknown',
-    last_permission_prompt_at: new Date().toISOString(),
-  });
-  return result('location_unavailable', { settings: next });
+  const promptedAt = new Date().toISOString();
+  try {
+    const permission = await Location.requestForegroundPermissionsAsync();
+    const status = normalizePermissionStatus(permission.status);
+    const granted = status === 'granted';
+    const settings = await updateLocationContextSettings({
+      enabled: granted,
+      permission_status: status,
+      categories_enabled: granted ? ALL_CATEGORIES_ENABLED : undefined,
+      last_permission_prompt_at: promptedAt,
+    });
+
+    return {
+      ok: true,
+      status,
+      granted,
+      settings,
+    };
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[location-context] permission request skipped:', error?.message ?? error);
+    }
+    const settings = await updateLocationContextSettings({
+      enabled: false,
+      permission_status: 'unknown',
+      last_permission_prompt_at: promptedAt,
+    });
+    return result('location_unavailable', { status: 'unknown', settings });
+  }
 }
 
 export async function getNearbyReminderCategories() {
@@ -202,7 +255,7 @@ export async function enableLocationContext() {
     return updateLocationContextSettings({
       enabled: true,
       permission_status: 'granted',
-      categories_enabled: DEFAULT_CATEGORIES,
+      categories_enabled: ALL_CATEGORIES_ENABLED,
     });
   }
 

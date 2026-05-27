@@ -55,6 +55,14 @@
       ],
       "expo-notifications",
       [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow DROME to use your location for nearby reminders when you choose to enable them.",
+          "isAndroidBackgroundLocationEnabled": false,
+          "isIosBackgroundLocationEnabled": false
+        }
+      ],
+      [
         "expo-image-picker",
         {
           "photosPermission": "Allow DROME to choose screenshots or photos for premium Attachment Dump.",

@@ -41,7 +41,6 @@ import {
   normalizeTaskDueDate,
   parseTimeInput,
 } from '@/utils/dateTime';
-import { getFriendlyErrorMessage } from '@/utils/errorMessages';
 import {
   analyzeAttachmentForTasks,
   getFileSizeBucket,
@@ -52,6 +51,11 @@ import {
   validateAttachment,
 } from '@/utils/attachmentDump';
 import { routeNaturalInput } from '@/utils/naturalInputRouter';
+import {
+  createOfflineTaskDrafts,
+  getOfflineBrainDumpEmptyMessage,
+  getOfflineBrainDumpMessage,
+} from '@/utils/offlineFallbacks';
 import { getRhythms } from '@/utils/rhythmManager';
 import { createRhythmFromDraft } from '@/utils/rhythmStore';
 import { isPremium } from '@/utils/subscription';
@@ -1323,8 +1327,50 @@ export default function BrainDumpScreen() {
         isOnline: Boolean(network.isConnected),
       });
       const routed = normalizeBrainDumpRouteResult(routeResult, sourceText);
-      const tasks = Array.isArray(routed.tasks) ? routed.tasks : [];
+      let tasks = Array.isArray(routed.tasks) ? routed.tasks : [];
       const rhythms = Array.isArray(routed.rhythms) ? routed.rhythms : [];
+      let offlineFallbackUsed = false;
+      let offlineFallbackType = null;
+      let aiFallbackUsed = false;
+
+      if (premium && !network.isConnected) {
+        if (tasks.length === 0 && rhythms.length === 0) {
+          const offlineFallback = createOfflineTaskDrafts(sourceText);
+          tasks = offlineFallback.tasks;
+          offlineFallbackUsed = tasks.length > 0;
+          offlineFallbackType = offlineFallback.fallbackType;
+          if (!offlineFallbackUsed) {
+            trackEvent('offline_brain_dump_fallback_used', {
+              premium: true,
+              fallback_type: 'empty',
+            });
+            setMessage(getOfflineBrainDumpEmptyMessage());
+            setMode('input');
+            return;
+          }
+        } else {
+          offlineFallbackUsed = true;
+          offlineFallbackType = rhythms.length > 0 && tasks.length > 0 ? 'mixed' : rhythms.length > 0 ? 'rhythm' : 'task';
+        }
+        trackEvent('offline_brain_dump_fallback_used', {
+          premium: true,
+          fallback_type: offlineFallbackType,
+        });
+        trackEvent('ai_fallback_used', {
+          premium: true,
+          fallback_type: offlineFallbackType,
+        });
+      } else if (tasks.length === 0 && rhythms.length === 0 && premium && network.isConnected && !routed.used_ai) {
+        const aiFallback = createOfflineTaskDrafts(sourceText);
+        tasks = aiFallback.tasks;
+        aiFallbackUsed = tasks.length > 0;
+        if (aiFallbackUsed) {
+          trackEvent('ai_fallback_used', {
+            premium: true,
+            fallback_type: aiFallback.fallbackType,
+          });
+        }
+      }
       if (__DEV__) console.log('[brain-dump] parser returned', {
         hasData: Boolean(routed),
         hasError: false,
@@ -1372,14 +1418,12 @@ export default function BrainDumpScreen() {
       setRhythmReviewErrorId(null);
       setTaskReviewErrorId(null);
       setMode('review');
-      const offlineAiMessage =
-        premium && !network.isConnected && reviewed.tasks.length === 0 && reviewed.rhythms.length === 0
-          ? getFriendlyErrorMessage('ai_unavailable')
-          : null;
+      const offlineAiMessage = offlineFallbackUsed ? getOfflineBrainDumpMessage({ premium }) : null;
+      const aiFallbackMessage = aiFallbackUsed ? 'AI sorting is unavailable right now, so DROME used a local fallback.' : null;
       setMessage(
         reviewed.hadDuplicates
           ? 'Some items may already exist in DROME.'
-          : offlineAiMessage ?? (premium && network.isConnected && !routed.used_ai ? null : routed.message),
+          : offlineAiMessage ?? aiFallbackMessage ?? (premium && network.isConnected && !routed.used_ai ? null : routed.message),
       );
       setAttachmentEmptyState(false);
       void trackWorkActivity('brain_dump_processed', {

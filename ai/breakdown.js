@@ -6,6 +6,11 @@ import { addToCacheWriteQueue } from '@/utils/sync';
 import { getTemplateSteps } from '@/utils/templates';
 import { trackEvent } from '@/utils/analytics';
 import { getBreakdownWithClaude } from '@/utils/aiClient';
+import {
+  createOfflineBreakdown,
+  getAiUnavailableBreakdownMessage,
+  getOfflineBreakdownMessage,
+} from '@/utils/offlineFallbacks';
 
 export const BREAKDOWN_PROMPT_VERSION = 'execution_v2';
 export const BREAKDOWN_VARIANTS = {
@@ -214,6 +219,18 @@ function attachBreakdownMetadata(steps, metadata = {}) {
 function templateBreakdown(task, metadata = {}) {
   return attachBreakdownMetadata([...getTemplateSteps(task)], {
     source: 'template',
+    cacheScope: 'none',
+    promptVersion: BREAKDOWN_PROMPT_VERSION,
+    variantType: metadata.variantType ?? BREAKDOWN_VARIANTS.default,
+    taskFamily: metadata.taskFamily ?? getTaskFamily(task?.title, task?.category),
+    contextBucket: metadata.contextBucket ?? getBreakdownContextBucket(task, {}),
+    ...metadata,
+  });
+}
+
+function offlineStarterBreakdown(task, metadata = {}) {
+  return attachBreakdownMetadata(createOfflineBreakdown(task), {
+    source: 'offline_template',
     cacheScope: 'none',
     promptVersion: BREAKDOWN_PROMPT_VERSION,
     variantType: metadata.variantType ?? BREAKDOWN_VARIANTS.default,
@@ -735,6 +752,33 @@ export async function getBreakdown(
     prompt_version: BREAKDOWN_PROMPT_VERSION,
   });
 
+  if (isPremium && !isOnline) {
+    const fallback = offlineStarterBreakdown(task, {
+      variantType,
+      taskFamily,
+      contextBucket,
+      taskId: task?.id ?? null,
+      fallbackMessage: getOfflineBreakdownMessage({ premium: true }),
+    });
+    trackEvent('offline_breakdown_fallback_used', {
+      premium: true,
+      fallback_type: 'breakdown',
+    });
+    trackEvent('ai_fallback_used', {
+      premium: true,
+      fallback_type: 'breakdown',
+    });
+    trackEvent('breakdown_variant_shown', {
+      variant_type: variantType,
+      source: 'offline_template',
+      cache_scope: 'none',
+      task_family: taskFamily,
+      step_count: fallback.length,
+      prompt_version: BREAKDOWN_PROMPT_VERSION,
+    });
+    return fallback;
+  }
+
   const deviceSteps = await getFromDeviceCache(title, {
     variantType,
     taskFamily,
@@ -869,14 +913,23 @@ export async function getBreakdown(
     }
   }
 
-  const fallbackSteps = templateBreakdown(task, { variantType, taskFamily, contextBucket });
-  fallbackSteps.fallbackMessage =
-    variantType === BREAKDOWN_VARIANTS.default
-      ? "AI breakdown isn't available right now. I used the basic breakdown instead."
-      : "I couldn't generate another version right now.";
+  const fallbackSteps = offlineStarterBreakdown(task, {
+    variantType,
+    taskFamily,
+    contextBucket,
+    taskId: task?.id ?? null,
+    fallbackMessage:
+      variantType === BREAKDOWN_VARIANTS.default
+        ? getAiUnavailableBreakdownMessage()
+        : "I couldn't generate another version right now.",
+  });
+  trackEvent('ai_fallback_used', {
+    premium: true,
+    fallback_type: 'breakdown',
+  });
   trackEvent('breakdown_variant_shown', {
     variant_type: variantType,
-    source: 'template',
+    source: 'offline_template',
     cache_scope: 'none',
     task_family: taskFamily,
     step_count: fallbackSteps.length,

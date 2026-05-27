@@ -4,6 +4,7 @@ import * as Crypto from 'expo-crypto';
 
 import { trackEvent } from './analytics';
 import { updateGlobalProgressAfterActivity } from './globalProgress';
+import { setLastActiveAt } from './reentry';
 import { supabase } from './supabase';
 
 export const WORK_PERIOD_GAP_MINUTES = 30;
@@ -353,6 +354,11 @@ export async function trackWorkActivity(eventType, metadata = {}) {
   const userId = metadata.userId ?? (await getCurrentUserId());
   if (!userId) return null;
   const nowIso = metadata.activityTime ?? new Date().toISOString();
+  void setLastActiveAt(nowIso, userId).catch((error) => {
+    if (__DEV__) {
+      console.warn('[reentry] last active update skipped:', error?.message ?? error);
+    }
+  });
   let current = await readJson(storageKey(CURRENT_PREFIX, userId), null);
   if (current?.ended_at) {
     current = null;

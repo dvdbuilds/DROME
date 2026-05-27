@@ -5,11 +5,13 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef } from 'react';
 import 'react-native-reanimated';
 
+import ErrorBoundary from '@/components/ErrorBoundary';
+import OfflineBanner from '@/components/OfflineBanner';
 import { AppProviders } from '@/components/providers/AppProviders';
 import { palette } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { registerBackgroundSync } from '@/services/background/tasks';
-import { initSentry } from '@/services/monitoring/sentry';
+import { initSentry, Sentry, setSentryUserContext } from '@/services/monitoring/sentry';
 import { AuthProvider, useAuth } from '@/utils/AuthContext';
 import { initNotificationListeners } from '@/utils/notifications';
 import { initRevenueCat } from '@/utils/subscription';
@@ -50,7 +52,7 @@ const DarkAppTheme = {
 function RootNavigator() {
   const colorScheme = useColorScheme();
   const router = useRouter();
-  const { isLoading, user } = useAuth();
+  const { isLoading, profile, user } = useAuth();
   const hasHiddenSplash = useRef(false);
 
   useEffect(() => {
@@ -65,12 +67,22 @@ function RootNavigator() {
 
   useEffect(() => {
     if (isLoading || !user?.id) {
+      if (!isLoading) {
+        setSentryUserContext(null);
+      }
       return;
     }
 
+    const plan =
+      profile?.subscription === 'premium' ||
+      profile?.plan === 'premium' ||
+      profile?.is_premium === true
+        ? 'premium'
+        : 'free';
+    setSentryUserContext({ id: user.id }, plan);
     void initRevenueCat(user.id);
     void restoreCloudData(user.id);
-  }, [isLoading, user?.id]);
+  }, [isLoading, profile?.is_premium, profile?.plan, profile?.subscription, user?.id]);
 
   useEffect(() => {
     if (isLoading || hasHiddenSplash.current) {
@@ -88,17 +100,22 @@ function RootNavigator() {
   return (
     <ThemeProvider value={colorScheme === 'dark' ? DarkAppTheme : LightTheme}>
       <Stack screenOptions={{ headerShown: false, animation: 'fade' }} />
+      <OfflineBanner />
       <StatusBar style="auto" />
     </ThemeProvider>
   );
 }
 
-export default function RootLayout() {
+function RootLayout() {
   return (
-    <AppProviders>
-      <AuthProvider>
-        <RootNavigator />
-      </AuthProvider>
-    </AppProviders>
+    <ErrorBoundary>
+      <AppProviders>
+        <AuthProvider>
+          <RootNavigator />
+        </AuthProvider>
+      </AppProviders>
+    </ErrorBoundary>
   );
 }
+
+export default Sentry.wrap(RootLayout);

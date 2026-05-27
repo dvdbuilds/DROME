@@ -41,6 +41,7 @@ import {
   normalizeTaskDueDate,
   parseTimeInput,
 } from '@/utils/dateTime';
+import { getFriendlyErrorMessage } from '@/utils/errorMessages';
 import {
   analyzeAttachmentForTasks,
   getFileSizeBucket,
@@ -1371,12 +1372,14 @@ export default function BrainDumpScreen() {
       setRhythmReviewErrorId(null);
       setTaskReviewErrorId(null);
       setMode('review');
+      const offlineAiMessage =
+        premium && !network.isConnected && reviewed.tasks.length === 0 && reviewed.rhythms.length === 0
+          ? getFriendlyErrorMessage('ai_unavailable')
+          : null;
       setMessage(
         reviewed.hadDuplicates
           ? 'Some items may already exist in DROME.'
-          : premium && network.isConnected && !routed.used_ai
-          ? null
-          : routed.message,
+          : offlineAiMessage ?? (premium && network.isConnected && !routed.used_ai ? null : routed.message),
       );
       setAttachmentEmptyState(false);
       void trackWorkActivity('brain_dump_processed', {

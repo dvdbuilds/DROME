@@ -21,6 +21,7 @@ import {
   updateCircleCommitment,
   updateCircleParticipantStatus,
 } from '@/utils/circle';
+import { getFriendlyErrorMessage } from '@/utils/errorMessages';
 
 const UI = {
   bg: '#030508',
@@ -340,7 +341,7 @@ export default function CircleRoomScreen() {
         setIsEditingCommitment(!participant?.commitment_text);
       }
     } catch (error) {
-      setMessage(error?.message || "Couldn't load CIRCLE right now.");
+      setMessage(getFriendlyErrorMessage(error, "Couldn't load CIRCLE right now."));
     } finally {
       if (!options.silent) {
         setIsLoading(false);
@@ -455,7 +456,7 @@ export default function CircleRoomScreen() {
       setIsEditingCommitment(false);
       setMessage('Commitment saved.');
     } catch (error) {
-      setMessage(error?.message || "Couldn't save commitment right now.");
+      setMessage(getFriendlyErrorMessage(error, "Couldn't save commitment right now."));
     } finally {
       setIsWorking(false);
     }
@@ -470,7 +471,7 @@ export default function CircleRoomScreen() {
       setRoom(nextRoom);
       await loadRoom();
     } catch (error) {
-      setMessage(error?.message || "Couldn't start CIRCLE right now.");
+      setMessage(getFriendlyErrorMessage(error, "Couldn't start CIRCLE right now."));
     } finally {
       setIsWorking(false);
     }
@@ -485,7 +486,7 @@ export default function CircleRoomScreen() {
       setRoom(nextRoom);
       await loadRoom();
     } catch (error) {
-      setMessage(error?.message || "Couldn't finish CIRCLE right now.");
+      setMessage(getFriendlyErrorMessage(error, "Couldn't finish CIRCLE right now."));
     } finally {
       setIsWorking(false);
     }
@@ -500,7 +501,7 @@ export default function CircleRoomScreen() {
       setRoom(nextRoom);
       await loadRoom();
     } catch (error) {
-      setMessage(error?.message || "Couldn't complete CIRCLE right now.");
+      setMessage(getFriendlyErrorMessage(error, "Couldn't complete CIRCLE right now."));
     } finally {
       setIsWorking(false);
     }
@@ -520,7 +521,7 @@ export default function CircleRoomScreen() {
       });
       setMessage(`${statusLabel(status)}.`);
     } catch (error) {
-      setMessage(error?.message || "Couldn't update status right now.");
+      setMessage(getFriendlyErrorMessage(error, "Couldn't update status right now."));
     } finally {
       setIsWorking(false);
     }
@@ -534,7 +535,7 @@ export default function CircleRoomScreen() {
       await leaveCircleRoom(roomIdValue);
       router.replace('/circle');
     } catch (error) {
-      setMessage(error?.message || "Couldn't leave CIRCLE right now.");
+      setMessage(getFriendlyErrorMessage(error, "Couldn't leave CIRCLE right now."));
     } finally {
       setIsWorking(false);
     }
@@ -569,7 +570,7 @@ export default function CircleRoomScreen() {
       const nextReceipt = await getCircleReceipt(roomIdValue);
       setReceipt(nextReceipt);
     } catch (error) {
-      setMessage(error?.message || "Couldn't save check-in right now.");
+      setMessage(getFriendlyErrorMessage(error, "Couldn't save check-in right now."));
     } finally {
       setIsWorking(false);
     }
@@ -583,7 +584,7 @@ export default function CircleRoomScreen() {
       const nextReceipt = await getCircleReceipt(roomIdValue);
       setReceipt(nextReceipt);
     } catch (error) {
-      setMessage(error?.message || "Couldn't open receipt right now.");
+      setMessage(getFriendlyErrorMessage(error, "Couldn't open receipt right now."));
     } finally {
       setIsWorking(false);
     }

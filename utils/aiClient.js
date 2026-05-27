@@ -1,13 +1,9 @@
 import { supabase } from './supabase';
 import { detectRecurringSegments } from './rhythmParser';
+import { withTimeout } from './apiWrapper';
+import { getFriendlyErrorMessage } from './errorMessages';
 
 const AI_TIMEOUT_MS = 12000;
-
-function timeout(ms) {
-  return new Promise((_, reject) => {
-    setTimeout(() => reject(new Error('timeout')), ms);
-  });
-}
 
 function friendlyReason(error) {
   const message = String(error?.message ?? error ?? '').toLowerCase();
@@ -140,7 +136,7 @@ export async function analyzeBrainDumpWithClaude(text, options = {}) {
       },
     });
 
-    const { data, error } = await Promise.race([request, timeout(AI_TIMEOUT_MS)]);
+    const { data, error } = await withTimeout(request, AI_TIMEOUT_MS, 'ai_timeout');
 
     if (__DEV__) {
       if (__DEV__) console.log('[brain-dump] invoke returned', {
@@ -169,7 +165,7 @@ export async function analyzeBrainDumpWithClaude(text, options = {}) {
       return {
         ok: false,
         reasonType: data?.error_type ?? data?.reason_type ?? 'ai_unavailable',
-        message: data?.message ?? 'AI extraction is unavailable right now.',
+        message: getFriendlyErrorMessage(data?.error_type ?? data?.reason_type ?? 'ai_unavailable'),
         tasks: [],
       };
     }
@@ -199,7 +195,7 @@ export async function analyzeBrainDumpWithClaude(text, options = {}) {
     return {
       ok: false,
       reasonType: friendlyReason(error),
-      message: 'AI extraction is unavailable right now.',
+      message: getFriendlyErrorMessage(friendlyReason(error)),
       tasks: [],
     };
   }
@@ -262,7 +258,7 @@ export async function getBreakdownWithClaude(task, userProfile = {}, options = {
       },
     });
 
-    const { data, error } = await Promise.race([request, timeout(AI_TIMEOUT_MS)]);
+    const { data, error } = await withTimeout(request, AI_TIMEOUT_MS, 'ai_timeout');
 
     if (__DEV__) {
       if (__DEV__) console.log('[aiClient] get-breakdown response', {
@@ -281,7 +277,7 @@ export async function getBreakdownWithClaude(task, userProfile = {}, options = {
       return {
         ok: false,
         reasonType: data?.error_type ?? data?.reason_type ?? 'ai_unavailable',
-        message: data?.message ?? 'AI breakdown is unavailable right now.',
+        message: getFriendlyErrorMessage(data?.error_type ?? data?.reason_type ?? 'ai_unavailable'),
         steps: [],
       };
     }
@@ -291,7 +287,7 @@ export async function getBreakdownWithClaude(task, userProfile = {}, options = {
       return {
         ok: false,
         reasonType: 'empty_steps',
-        message: 'AI breakdown is unavailable right now.',
+        message: getFriendlyErrorMessage('ai_unavailable'),
         steps: [],
       };
     }
@@ -313,7 +309,7 @@ export async function getBreakdownWithClaude(task, userProfile = {}, options = {
     return {
       ok: false,
       reasonType: friendlyReason(error),
-      message: 'AI breakdown is unavailable right now.',
+      message: getFriendlyErrorMessage(friendlyReason(error)),
       steps: [],
     };
   }
@@ -341,7 +337,7 @@ export async function parseRhythmWithClaude(text, source = 'rhythm_nlp', options
       },
     });
 
-    const { data, error } = await Promise.race([request, timeout(AI_TIMEOUT_MS)]);
+    const { data, error } = await withTimeout(request, AI_TIMEOUT_MS, 'ai_timeout');
 
     if (__DEV__) {
       if (__DEV__) console.log('[aiClient] parse-rhythm response', {
@@ -361,7 +357,7 @@ export async function parseRhythmWithClaude(text, source = 'rhythm_nlp', options
       return {
         ok: false,
         reasonType: data?.error_type ?? data?.reason_type ?? 'ai_unavailable',
-        message: data?.message ?? 'AI rhythm parsing is unavailable right now.',
+        message: getFriendlyErrorMessage(data?.error_type ?? data?.reason_type ?? 'ai_unavailable'),
       };
     }
 
@@ -377,7 +373,7 @@ export async function parseRhythmWithClaude(text, source = 'rhythm_nlp', options
     return {
       ok: false,
       reasonType: friendlyReason(error),
-      message: 'AI rhythm parsing is unavailable right now.',
+      message: getFriendlyErrorMessage(friendlyReason(error)),
     };
   }
 }

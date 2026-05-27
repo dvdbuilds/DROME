@@ -1,5 +1,7 @@
 import { Platform } from 'react-native';
 
+import { addSafeBreadcrumb } from '@/services/monitoring/sentry';
+
 let posthogClient = null;
 const ANALYTICS_ENABLED_IN_DEV = true;
 const PRIVATE_PROPERTY_KEYS = new Set([
@@ -17,6 +19,15 @@ const PRIVATE_PROPERTY_KEYS = new Set([
   'brain_dump_text',
   'dump_text',
   'transcript',
+  'email',
+  'display_name',
+  'commitment_text',
+  'invite_code',
+  'code',
+  'latitude',
+  'longitude',
+  'coordinates',
+  'location',
 ]);
 
 function toSnakeCase(value) {
@@ -123,6 +134,7 @@ export function trackEvent(eventName, properties = {}) {
   }
 
   try {
+    addSafeBreadcrumb(safeEventName, payload);
     if (__DEV__ && !posthogClient) {
       if (__DEV__) console.log('[analytics] PostHog client unavailable for', safeEventName);
     }

@@ -1,6 +1,7 @@
 import { trackEvent } from './analytics';
 import { extractTaskDrafts } from './brainDump';
 import { analyzeBrainDumpWithClaude, parseRhythmWithClaude } from './aiClient';
+import { getFriendlyErrorMessage } from './errorMessages';
 import {
   detectRecurringSegments,
   parseRhythmTextRuleBased,
@@ -342,7 +343,7 @@ export async function routeNaturalInput(text, source, options = {}) {
         nudges: [],
         needs_clarification: true,
         suggested_destination: null,
-        message: ai.message ?? 'AI extraction is unavailable right now. Try again in a moment.',
+        message: ai.message ?? getFriendlyErrorMessage('ai_unavailable'),
         confidence: 0.4,
       },
       source,

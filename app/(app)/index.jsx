@@ -50,6 +50,7 @@ import {
   trackTaskSkipped,
 } from '@/utils/analytics';
 import { getBreakdownSteps } from '@/utils/breakdown';
+import { getFriendlyErrorMessage } from '@/utils/errorMessages';
 import {
   completeTask,
   getExecutionQueue,
@@ -492,7 +493,7 @@ export default function HomeScreen() {
         if (__DEV__) {
           console.warn('[home] breakdown failed:', error?.message ?? error);
         }
-        setErrorMessage(options.variantType ? "I couldn't generate another version right now." : 'Could not break that down yet. Try again.');
+        setErrorMessage(options.variantType ? "I couldn't generate another version right now." : getFriendlyErrorMessage('ai_unavailable'));
       } finally {
         setIsBreakdownLoading(false);
       }

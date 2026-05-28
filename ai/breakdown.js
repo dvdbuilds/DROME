@@ -683,7 +683,9 @@ async function getPremiumBreakdown(task, userProfile, options = {}) {
       fallback_used: true,
       prompt_version: BREAKDOWN_PROMPT_VERSION,
     });
-    return null;
+    const failure = new Error(result.reasonType ?? 'ai_unavailable');
+    failure.reasonType = result.reasonType ?? 'ai_unavailable';
+    throw failure;
   }
 
   const steps = validateSteps(result.steps);
@@ -853,6 +855,7 @@ export async function getBreakdown(
     return fallback;
   }
 
+  let aiFailureReason = null;
   try {
     trackEvent('breakdown_variant_requested', {
       variant_type: variantType,
@@ -902,9 +905,10 @@ export async function getBreakdown(
       return aiSteps;
     }
   } catch (error) {
+    aiFailureReason = error?.reasonType ?? error?.message ?? 'ai_unavailable';
     trackEvent('ai_breakdown_failed', {
       provider: 'anthropic',
-      reason_type: 'exception',
+      reason_type: aiFailureReason,
       fallback_used: true,
       prompt_version: BREAKDOWN_PROMPT_VERSION,
     });
@@ -919,7 +923,9 @@ export async function getBreakdown(
     contextBucket,
     taskId: task?.id ?? null,
     fallbackMessage:
-      variantType === BREAKDOWN_VARIANTS.default
+      aiFailureReason === 'rate_limited'
+        ? "You've reached today's AI limit. DROME used a local fallback."
+        : variantType === BREAKDOWN_VARIANTS.default
         ? getAiUnavailableBreakdownMessage()
         : "I couldn't generate another version right now.",
   });

@@ -2,6 +2,8 @@ import { supabase } from './supabase';
 import { detectRecurringSegments } from './rhythmParser';
 import { withTimeout } from './apiWrapper';
 import { getFriendlyErrorMessage } from './errorMessages';
+import { sanitizeUserPromptInput } from './aiSecurity';
+import { trackEvent } from './analytics';
 
 const AI_TIMEOUT_MS = 12000;
 
@@ -119,18 +121,34 @@ function dueDateFromHint(hint) {
 
 export async function analyzeBrainDumpWithClaude(text, options = {}) {
   try {
+    const sanitized = sanitizeUserPromptInput(text, 5000);
+    if (sanitized.text.length < 2) {
+      trackEvent('ai_request_invalid', { feature: 'brain_dump_ai' });
+      return {
+        ok: false,
+        reasonType: 'invalid_input',
+        message: getFriendlyErrorMessage('invalid_input'),
+        tasks: [],
+      };
+    }
     const functionName = 'ai-brain-dump';
+    if (sanitized.riskFlags.length > 0) {
+      trackEvent('ai_prompt_risk_flagged', {
+        feature: 'brain_dump_ai',
+        risk_flags: sanitized.riskFlags,
+      });
+    }
     if (__DEV__) {
       if (__DEV__) console.log('[brain-dump] invoking function', { functionName });
       if (__DEV__) console.log('[aiClient] calling ai-brain-dump', {
         premium: options.isPremium === true,
-        textLength: String(text ?? '').length,
+        textLength: sanitized.text.length,
       });
     }
 
     const request = supabase.functions.invoke(functionName, {
       body: {
-        text,
+        text: sanitized.text,
         user_id: options.userId,
         is_premium: options.isPremium === true,
       },
@@ -162,6 +180,9 @@ export async function analyzeBrainDumpWithClaude(text, options = {}) {
     }
 
     if (!data?.ok && data?.success !== true) {
+      if ((data?.error_type ?? data?.reason_type) === 'rate_limited') {
+        trackEvent('ai_request_rate_limited', { feature: 'brain_dump_ai' });
+      }
       return {
         ok: false,
         reasonType: data?.error_type ?? data?.reason_type ?? 'ai_unavailable',
@@ -178,6 +199,7 @@ export async function analyzeBrainDumpWithClaude(text, options = {}) {
     const rhythms = Array.isArray(data.rhythms)
       ? data.rhythms.map(normalizeAiRhythm).filter(Boolean)
       : [];
+    trackEvent('ai_request_allowed', { feature: 'brain_dump_ai' });
 
     return {
       ok: true,
@@ -214,6 +236,22 @@ function normalizeBreakdownSteps(value) {
 
 export async function getBreakdownWithClaude(task, userProfile = {}, options = {}) {
   try {
+    const sanitizedTitle = sanitizeUserPromptInput(task?.title, 500);
+    if (sanitizedTitle.text.length < 2) {
+      trackEvent('ai_request_invalid', { feature: 'breakdown_ai' });
+      return {
+        ok: false,
+        reasonType: 'invalid_input',
+        message: getFriendlyErrorMessage('invalid_input'),
+        steps: [],
+      };
+    }
+    if (sanitizedTitle.riskFlags.length > 0) {
+      trackEvent('ai_prompt_risk_flagged', {
+        feature: 'breakdown_ai',
+        risk_flags: sanitizedTitle.riskFlags,
+      });
+    }
     if (__DEV__) {
       if (__DEV__) console.log('[aiClient] calling get-breakdown', {
         premium: options.isPremium === true,
@@ -226,7 +264,7 @@ export async function getBreakdownWithClaude(task, userProfile = {}, options = {
       body: {
         task: {
           id: task?.id,
-          title: task?.title,
+          title: sanitizedTitle.text,
           category: task?.category,
           importance: task?.importance,
           difficulty: task?.difficulty,
@@ -275,6 +313,9 @@ export async function getBreakdownWithClaude(task, userProfile = {}, options = {
     }
 
     if (!data?.ok && data?.success !== true) {
+      if ((data?.error_type ?? data?.reason_type) === 'rate_limited') {
+        trackEvent('ai_request_rate_limited', { feature: 'breakdown_ai' });
+      }
       return {
         ok: false,
         reasonType: data?.error_type ?? data?.reason_type ?? 'ai_unavailable',
@@ -293,6 +334,7 @@ export async function getBreakdownWithClaude(task, userProfile = {}, options = {
       };
     }
 
+    trackEvent('ai_request_allowed', { feature: 'breakdown_ai' });
     return {
       ok: true,
       steps,
@@ -318,19 +360,34 @@ export async function getBreakdownWithClaude(task, userProfile = {}, options = {
 
 export async function parseRhythmWithClaude(text, source = 'rhythm_nlp', options = {}) {
   try {
-    const detectedSegments = detectRecurringSegments(text);
+    const sanitized = sanitizeUserPromptInput(text, 500);
+    if (sanitized.text.length < 2) {
+      trackEvent('ai_request_invalid', { feature: 'rhythm_ai' });
+      return {
+        ok: false,
+        reasonType: 'invalid_input',
+        message: getFriendlyErrorMessage('invalid_input'),
+      };
+    }
+    if (sanitized.riskFlags.length > 0) {
+      trackEvent('ai_prompt_risk_flagged', {
+        feature: 'rhythm_ai',
+        risk_flags: sanitized.riskFlags,
+      });
+    }
+    const detectedSegments = detectRecurringSegments(sanitized.text);
     if (__DEV__) {
       if (__DEV__) console.log('[aiClient] calling parse-rhythm', {
         premium: options.isPremium === true,
         source,
-        textLength: String(text ?? '').length,
+        textLength: sanitized.text.length,
         detectedSegmentCount: detectedSegments.length,
       });
     }
 
     const request = supabase.functions.invoke('parse-rhythm', {
       body: {
-        text,
+        text: sanitized.text,
         user_id: options.userId,
         is_premium: options.isPremium === true,
         source,
@@ -355,6 +412,9 @@ export async function parseRhythmWithClaude(text, source = 'rhythm_nlp', options
     }
 
     if (!data?.ok && data?.success !== true) {
+      if ((data?.error_type ?? data?.reason_type) === 'rate_limited') {
+        trackEvent('ai_request_rate_limited', { feature: 'rhythm_ai' });
+      }
       return {
         ok: false,
         reasonType: data?.error_type ?? data?.reason_type ?? 'ai_unavailable',
@@ -362,6 +422,7 @@ export async function parseRhythmWithClaude(text, source = 'rhythm_nlp', options
       };
     }
 
+    trackEvent('ai_request_allowed', { feature: 'rhythm_ai' });
     return {
       ok: true,
       result: normalizeNaturalRoute(data),

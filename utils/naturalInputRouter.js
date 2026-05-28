@@ -291,6 +291,7 @@ function mergeBrainDumpAiResult(text, aiResult = {}) {
 
 export async function routeNaturalInput(text, source, options = {}) {
   const trimmed = String(text ?? '').trim();
+  let aiFailureMessage = null;
   if (!trimmed) {
     return safeRoute(
       {
@@ -330,25 +331,14 @@ export async function routeNaturalInput(text, source, options = {}) {
     }
 
     if (__DEV__) {
-      if (__DEV__) console.log('[brain-dump] ai-brain-dump failed; skipping broad fallback', {
+      if (__DEV__) console.log('[brain-dump] ai-brain-dump failed; using local fallback', {
         reasonType: ai.reasonType,
         textLength: trimmed.length,
       });
     }
-    return safeRoute(
-      {
-        input_type: 'too_vague',
-        tasks: [],
-        rhythms: [],
-        nudges: [],
-        needs_clarification: true,
-        suggested_destination: null,
-        message: ai.message ?? getFriendlyErrorMessage('ai_unavailable'),
-        confidence: 0.4,
-      },
-      source,
-      false,
-    );
+    aiFailureMessage = ai.reasonType === 'rate_limited'
+      ? "You've reached today's AI limit. DROME used a local fallback."
+      : ai.message ?? getFriendlyErrorMessage('ai_unavailable');
   }
 
   if (shouldTryAi && source !== 'brain_dump') {
@@ -377,6 +367,17 @@ export async function routeNaturalInput(text, source, options = {}) {
     source === 'brain_dump' ? mergeBrainDumpTaskFallback(trimmed, parsedFallback) : parsedFallback,
     source,
   );
+  if (source === 'brain_dump' && aiFailureMessage && fallback.input_type !== 'too_vague') {
+    return safeRoute(
+      {
+        ...fallback,
+        message: aiFailureMessage,
+        fallback_used: true,
+      },
+      source,
+      false,
+    );
+  }
 
   if (source === 'brain_dump' && fallback.input_type === 'too_vague') {
     const taskDrafts = extractTaskDrafts(trimmed);
@@ -388,8 +389,9 @@ export async function routeNaturalInput(text, source, options = {}) {
           tasks: taskDrafts,
           needs_clarification: false,
           suggested_destination: 'tasks',
-          message: null,
+          message: aiFailureMessage,
           confidence: 0.7,
+          fallback_used: Boolean(aiFailureMessage),
         },
         source,
         false,
@@ -397,5 +399,5 @@ export async function routeNaturalInput(text, source, options = {}) {
     }
   }
 
-  return safeRoute(fallback, source, false);
+  return safeRoute(aiFailureMessage ? { ...fallback, message: aiFailureMessage, fallback_used: true } : fallback, source, false);
 }

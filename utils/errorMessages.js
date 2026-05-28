@@ -5,6 +5,14 @@ export function getFriendlyErrorMessage(codeOrError, fallback = 'Something went 
       : codeOrError?.code ?? codeOrError?.reason ?? codeOrError?.reasonType ?? codeOrError?.message;
   const normalized = String(raw ?? 'unknown').toLowerCase();
 
+  if (normalized.includes('rate_limited') || normalized.includes('rate limited')) {
+    return "You've reached today's AI limit. DROME used a local fallback.";
+  }
+
+  if (normalized.includes('invalid_input') || normalized.includes('invalid input')) {
+    return 'Try writing that as one clear action.';
+  }
+
   if (normalized.includes('network') || normalized.includes('offline') || normalized.includes('internet')) {
     return "DROME can't connect right now. Try again in a moment.";
   }

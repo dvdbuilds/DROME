@@ -3,6 +3,7 @@ import NetInfo from '@react-native-community/netinfo';
 import * as Crypto from 'expo-crypto';
 
 import { trackEvent } from './analytics';
+import { trackBehavioralEvent } from './behavioralEvents';
 import { supabase } from './supabase';
 import { trackWorkActivity } from './workPeriods';
 
@@ -392,6 +393,17 @@ export async function startFlowState({
     await saveRecent(record);
     void syncFlowStateStart(record);
     void trackWorkActivity('flow_state_started', { userId });
+    void trackBehavioralEvent('flow_state_started', {
+      userId,
+      flow_state_id: record.id,
+      task_id: taskId,
+      source: 'solo',
+      metadata: {
+        has_task: Boolean(taskId),
+        sound_choice: record.sound_choice,
+        timer_mode: record.timer_mode,
+      },
+    });
     trackEvent('flow_state_started', {
       source: 'floating_action_menu',
       has_task: Boolean(taskId),
@@ -455,6 +467,18 @@ export async function endFlowState(flowStateId, options = {}) {
     await saveRecent(ended);
     await syncFlowStateEnd(ended);
     void trackWorkActivity('flow_state_ended', { userId: ended.user_id });
+    void trackBehavioralEvent('flow_state_completed', {
+      userId: ended.user_id,
+      flow_state_id: ended.id,
+      task_id: ended.task_id,
+      source: 'solo',
+      metadata: {
+        duration_bucket: durationBucket(ended.duration_minutes),
+        completed_task: ended.completed_task,
+        timer_mode: ended.timer_mode,
+        ended_reason: ended.ended_reason,
+      },
+    });
     trackEvent('flow_state_ended', {
       duration_bucket: durationBucket(ended.duration_minutes),
       completed_task: ended.completed_task,

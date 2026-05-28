@@ -2,10 +2,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import NetInfo from '@react-native-community/netinfo';
 
 import { trackEvent } from './analytics';
+import { getLocalBehavioralEvents } from './behavioralEvents';
 import { getMomentumState } from './executionEngine';
 import { getFlowStateStats } from './flowState';
 import { getLocalItems, LOCAL_COLLECTIONS, materializeLocalItem } from './localStore';
-import { getEventQueue } from './sync';
 import { supabase } from './supabase';
 import { restoreRecentWorkPeriods } from './workPeriods';
 
@@ -225,7 +225,7 @@ export async function getLocalBehavioralInputs(userId) {
     await Promise.all([
       getLocalItems(LOCAL_COLLECTIONS.tasks, userId, { includeDeleted: true }).catch(() => []),
       getLocalItems(LOCAL_COLLECTIONS.rhythms, userId, { includeDeleted: true }).catch(() => []),
-      getEventQueue().catch(() => []),
+      getLocalBehavioralEvents(userId).catch(() => []),
       getRemoteBehavioralEvents(userId),
       restoreRecentWorkPeriods(userId).catch(() => []),
       getRemoteFlowStates(userId),

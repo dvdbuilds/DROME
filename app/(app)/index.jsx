@@ -51,6 +51,7 @@ import {
 } from '@/utils/analytics';
 import { getBreakdownSteps } from '@/utils/breakdown';
 import { getFriendlyErrorMessage } from '@/utils/errorMessages';
+import { trackBehavioralEvent } from '@/utils/behavioralEvents';
 import {
   applyMomentumEvent,
   getExecutionMomentumBucket,
@@ -524,6 +525,18 @@ export default function HomeScreen() {
         was_auto_triggered: false,
         source: 'unknown',
       });
+      void trackBehavioralEvent('task_broken_down', {
+        userId: user?.id,
+        task_id: targetTask.id,
+        task_category: targetTask.category,
+        difficulty_level: targetTask.difficulty,
+        momentum_at_event: sessionState?.momentum,
+        source: options.variantType ? 'variant' : 'manual',
+        metadata: {
+          variant_type: options.variantType ?? BREAKDOWN_VARIANTS.default,
+          was_auto_triggered: false,
+        },
+      });
 
       try {
         if (options.feedbackType && effectiveBreakdownMeta) {
@@ -600,6 +613,14 @@ export default function HomeScreen() {
   const toggleBreakdownStep = useCallback((stepId) => {
     const existingStep = breakdownSteps.find((step) => step.id === stepId);
     if (existingStep && !existingStep.completed && currentTask) {
+      void trackBehavioralEvent('micro_step_completed', {
+        userId: user?.id,
+        task_id: currentTask.id,
+        task_category: currentTask.category,
+        difficulty_level: currentTask.difficulty,
+        momentum_at_event: sessionState?.momentum,
+        source: 'breakdown',
+      });
       void applyMomentumEvent('micro_step_completed', currentTask)
         .then((state) => {
           setExecutionMomentumState(state);
@@ -616,7 +637,7 @@ export default function HomeScreen() {
         step.id === stepId ? { ...step, completed: !step.completed } : step,
       ),
     );
-  }, [breakdownSteps, currentTask]);
+  }, [breakdownSteps, currentTask, sessionState?.momentum, user?.id]);
 
   const finishTaskAction = useCallback(
     async (action) => {

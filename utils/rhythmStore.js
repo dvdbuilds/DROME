@@ -1,5 +1,6 @@
 import { createRhythm } from './rhythmManager';
 import { ensureProgressForAllRhythms } from './rhythmProgress';
+import { trackBehavioralEvent } from './behavioralEvents';
 
 const BROAD_TIMES = new Set(['anytime', 'morning', 'afternoon', 'evening', 'night']);
 const TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/;
@@ -115,6 +116,16 @@ export async function createRhythmFromDraft(draft, options = {}) {
 
   const created = await createRhythm(options.userId, payload);
   void ensureProgressForAllRhythms(options.userId, [created]);
+  void trackBehavioralEvent('rhythm_created', {
+    userId: options.userId,
+    rhythm_id: created?.id ?? created?.remote_id,
+    source: payload.source,
+    metadata: {
+      frequency: payload.frequency,
+      scheduling_style: payload.scheduling_style,
+      has_scheduled_time: Boolean(payload.scheduled_time),
+    },
+  });
   if (__DEV__) {
     if (__DEV__) console.log('[sync] rhythm local save success');
     if (__DEV__) console.log('[sync] rhythm saved', {

@@ -5,9 +5,9 @@ import * as Linking from 'expo-linking';
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
-import { addToEventQueue } from './sync';
 import { supabase } from './supabase';
 import { trackEvent, trackNotificationSent, trackNotificationTapped } from './analytics';
+import { trackBehavioralEvent } from './behavioralEvents';
 
 const DENIAL_KEY = 'notification_permission_denied_at';
 const DENIAL_SESSION_KEY = 'notification_permission_denied_session_count';
@@ -1017,10 +1017,13 @@ export function initNotificationListeners(router) {
       const userId = data.userId ?? data.user_id;
       if (userId) {
         trackNotificationTapped(userId, taskId ?? null, data.hoursSinceSent ?? data.hours_since_sent);
-        void addToEventQueue({
-          event_type: 'notification_tapped',
+        void trackBehavioralEvent('notification_tapped', {
+          userId,
           task_id: taskId ?? null,
-          user_id: userId,
+          source: reminderType ?? 'notification',
+          metadata: {
+            reminder_type: reminderType ?? (taskId ? 'task_reminder' : 'unknown'),
+          },
         });
       }
     },

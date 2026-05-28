@@ -30,6 +30,7 @@ import VoiceInputSheet from '@/components/VoiceInputSheet';
 import { useAuth } from '@/utils/AuthContext';
 import { analyzeTaskActionability } from '@/utils/actionability';
 import { trackEvent, trackFeatureOpened } from '@/utils/analytics';
+import { trackBehavioralEvent } from '@/utils/behavioralEvents';
 import {
   formatDateInput,
   formatTimeInput,
@@ -1848,6 +1849,19 @@ export default function BrainDumpScreen() {
       }
       if (acceptedTasks.length > 0) {
         await createTasksFromDrafts(acceptedTasks, { userId: user.id, source: draftSource });
+        acceptedTasks.forEach((task) => {
+          void trackBehavioralEvent('task_created', {
+            userId: user.id,
+            task_category: task.category,
+            difficulty_level: task.difficulty,
+            source: draftSource,
+            metadata: {
+              has_due_date: Boolean(task.due_date),
+              has_estimated_minutes: Boolean(task.estimated_minutes),
+              is_actionable: task.is_actionable !== false,
+            },
+          });
+        });
         acceptedTasks
           .filter((task) => task.is_actionable === false)
           .forEach((task) => {
@@ -1938,6 +1952,16 @@ export default function BrainDumpScreen() {
           used_voice: routeUsedVoice,
         });
       }
+      void trackBehavioralEvent('brain_dump_submitted', {
+        userId: user.id,
+        source: draftSource,
+        metadata: {
+          accepted_task_count: acceptedTasks.length,
+          accepted_rhythm_count: acceptedRhythms.length,
+          used_ai: Boolean(routeUsedAi),
+          used_voice: Boolean(routeUsedVoice),
+        },
+      });
       if (network.isConnected) {
         router.replace('/(app)');
       } else {

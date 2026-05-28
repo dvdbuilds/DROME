@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { trackEvent } from './analytics';
+import { trackBehavioralEvent } from './behavioralEvents';
 import { resetMomentumForReentry, normalizeDifficultyLevel, selectNextExecutableTask } from './executionEngine';
 import { getActiveQueue } from './taskManager';
 import { supabase } from './supabase';
@@ -330,4 +331,14 @@ export function trackReentryEvent(eventName, state, extra = {}) {
     has_suggested_task: Boolean(extra.hasSuggestedTask),
     time_away_hours_bucket: timeAwayHoursBucket(state?.hoursAway),
   });
+  if (eventName === 'reentry_viewed' || eventName === 'reentry_start_small_tapped') {
+    void trackBehavioralEvent(eventName, {
+      source: 'reentry',
+      metadata: {
+        bucket: state?.bucket,
+        has_suggested_task: Boolean(extra.hasSuggestedTask),
+        time_away_hours_bucket: timeAwayHoursBucket(state?.hoursAway),
+      },
+    });
+  }
 }

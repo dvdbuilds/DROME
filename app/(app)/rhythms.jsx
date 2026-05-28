@@ -19,6 +19,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import CoachMarkTour from '@/components/CoachMarkTour';
 import { useAuth } from '@/utils/AuthContext';
 import { trackEvent, trackRhythmCompleted, trackRhythmCreated } from '@/utils/analytics';
+import { trackBehavioralEvent } from '@/utils/behavioralEvents';
 import { routeNaturalInput } from '@/utils/naturalInputRouter';
 import {
   archiveRhythm,
@@ -1075,6 +1076,17 @@ export default function RhythmsScreen() {
         timing_state: timingState.state,
         was_due: timingState.state === 'due',
         was_overdue: timingState.state === 'overdue',
+      });
+      void trackBehavioralEvent('rhythm_completed', {
+        userId: user.id,
+        rhythm_id: rhythm.remote_id ?? rhythm.id,
+        task_category: rhythm.category ?? 'rhythm',
+        source: 'rhythms',
+        metadata: {
+          timing_state: timingState.state,
+          was_due: timingState.state === 'due',
+          was_overdue: timingState.state === 'overdue',
+        },
       });
       void trackWorkActivity('rhythm_completed', { userId: user.id });
       if (updatedRhythm) {

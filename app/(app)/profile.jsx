@@ -10,6 +10,7 @@ import { useTheme } from '@/hooks/use-theme';
 import { trackEvent } from '@/utils/analytics';
 import { useAuth } from '@/utils/AuthContext';
 import { refreshBehavioralProfile } from '@/utils/behavioralProfile';
+import { getLocalBehavioralEvents } from '@/utils/behavioralEvents';
 import { resetFirstUseTipsForDev } from '@/utils/firstUseTips';
 import {
   buildNearbyReminderOpportunity,
@@ -38,6 +39,7 @@ export default function ProfileScreen() {
   const [testReminderStatus, setTestReminderStatus] = useState('');
   const [smartReminderStatus, setSmartReminderStatus] = useState('');
   const [behavioralProfileStatus, setBehavioralProfileStatus] = useState('');
+  const [behavioralEventStatus, setBehavioralEventStatus] = useState('');
   const [tipResetStatus, setTipResetStatus] = useState('');
   const [locationSettings, setLocationSettings] = useState(null);
   const [locationStatus, setLocationStatus] = useState('');
@@ -145,6 +147,15 @@ export default function ProfileScreen() {
         ? `${Number(result.profile.completed_task_count ?? 0)} completed`
         : 'Refresh unavailable',
     );
+  }
+
+  async function showBehavioralEventCount() {
+    if (!userId) {
+      setBehavioralEventStatus('Sign in first');
+      return;
+    }
+    const events = await getLocalBehavioralEvents(userId, 1000);
+    setBehavioralEventStatus(`${events.length} local events`);
   }
 
   async function enableNearbyReminders() {
@@ -367,6 +378,13 @@ export default function ProfileScreen() {
                   onPress={refreshDevBehavioralProfile}>
                   <Text style={[styles.devButtonText, { color: colors.text }]}>
                     {behavioralProfileStatus || 'Refresh behavioral profile'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.devButton, { borderColor: colors.border, backgroundColor: colors.background }]}
+                  onPress={showBehavioralEventCount}>
+                  <Text style={[styles.devButtonText, { color: colors.text }]}>
+                    {behavioralEventStatus || 'Show behavioral event count'}
                   </Text>
                 </Pressable>
                 <Pressable

@@ -77,21 +77,37 @@ async function writeQueue(key, queue) {
 
 function normalizeEvent(event) {
   const now = new Date();
+  const dayNames = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+  const dayValue = event.day_of_week ?? event.dayOfWeek ?? now.getDay();
+  const numericDay = Number(dayValue);
+  const normalizedDay =
+    typeof dayValue === 'string' && dayNames.includes(dayValue.toLowerCase())
+      ? dayValue.toLowerCase()
+      : dayNames[Math.max(0, Math.min(6, Number.isFinite(numericDay) ? Math.round(numericDay) : now.getDay()))];
+  const momentumValue = event.momentum_at_event ?? event.momentum;
+  const difficultyValue = event.difficulty_level ?? event.difficultyLevel;
   return {
     id: event.id ?? createId(),
     event_type: event.event_type ?? event.eventType,
     task_id: event.task_id ?? event.taskId ?? null,
+    rhythm_id: event.rhythm_id ?? event.rhythmId ?? null,
+    flow_state_id: event.flow_state_id ?? event.flowStateId ?? null,
+    circle_room_id: event.circle_room_id ?? event.circleRoomId ?? null,
+    task_category: event.task_category ?? event.category ?? null,
     user_id: event.user_id ?? event.userId,
     hour_of_day: event.hour_of_day ?? now.getHours(),
-    day_of_week: event.day_of_week ?? now.getDay(),
-    momentum_at_event: event.momentum_at_event ?? event.momentum ?? null,
+    day_of_week: normalizedDay,
+    momentum_at_event: Number.isFinite(Number(momentumValue)) ? Math.round(Number(momentumValue)) : null,
     consecutive_skips_at_event:
       event.consecutive_skips_at_event ?? event.consecutiveSkips ?? null,
-    session_duration_at_event:
-      event.session_duration_at_event ?? event.sessionDuration ?? null,
-    difficulty_level: event.difficulty_level ?? event.difficultyLevel ?? null,
+    work_period_duration_minutes:
+      event.work_period_duration_minutes ?? event.session_duration_at_event ?? event.sessionDuration ?? null,
+    difficulty_level: Number.isFinite(Number(difficultyValue)) ? Math.round(Number(difficultyValue)) : null,
+    source: event.source ?? null,
+    metadata: event.metadata ?? {},
     synced: false,
     created_at: event.created_at ?? now.toISOString(),
+    updated_at: event.updated_at ?? now.toISOString(),
   };
 }
 

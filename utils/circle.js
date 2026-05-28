@@ -2,6 +2,7 @@ import NetInfo from '@react-native-community/netinfo';
 import * as Crypto from 'expo-crypto';
 
 import { trackEvent } from './analytics';
+import { trackBehavioralEvent } from './behavioralEvents';
 import { getDisplayNameFallback, getOrCreateUserProfile, isValidDisplayName } from './profile';
 import { supabase } from './supabase';
 
@@ -281,6 +282,16 @@ export async function createCircleRoom({
     visibility: payload.visibility,
     duration_minutes: payload.duration_minutes,
   });
+  void trackBehavioralEvent('circle_joined', {
+    userId: user.id,
+    circle_room_id: payload.id,
+    source: 'create_room',
+    metadata: {
+      room_type: payload.room_type,
+      visibility: payload.visibility,
+      is_host: true,
+    },
+  });
   return payload;
 }
 
@@ -308,6 +319,15 @@ export async function joinCircleRoomByCode(inviteCode) {
     room_type: room.room_type,
     visibility: room.visibility,
     source: 'invite_code',
+  });
+  void trackBehavioralEvent('circle_joined', {
+    userId: user.id,
+    circle_room_id: room.id,
+    source: 'invite_code',
+    metadata: {
+      room_type: room.room_type,
+      visibility: room.visibility,
+    },
   });
   return room;
 }
@@ -404,6 +424,16 @@ export async function joinPublicCircleRoom(roomType) {
       visibility: candidate.visibility,
       source: 'public_room',
     });
+    void trackBehavioralEvent('circle_joined', {
+      userId: user.id,
+      circle_room_id: candidate.id,
+      source: 'public_room',
+      metadata: {
+        room_type: candidate.room_type,
+        visibility: candidate.visibility,
+        matched_existing: true,
+      },
+    });
     return candidate;
   }
 
@@ -421,6 +451,16 @@ export async function joinPublicCircleRoom(roomType) {
     room_type: room.room_type,
     visibility: room.visibility,
     source: 'public_room',
+  });
+  void trackBehavioralEvent('circle_joined', {
+    userId: user.id,
+    circle_room_id: room.id,
+    source: 'public_room',
+    metadata: {
+      room_type: room.room_type,
+      visibility: room.visibility,
+      matched_existing: false,
+    },
   });
   return room;
 }
@@ -646,6 +686,16 @@ export async function startCircleRoom(roomId) {
     visibility: data.visibility,
     duration_minutes: data.duration_minutes,
   });
+  void trackBehavioralEvent('circle_started', {
+    userId: user.id,
+    circle_room_id: data.id,
+    source: data.visibility,
+    metadata: {
+      room_type: data.room_type,
+      visibility: data.visibility,
+      duration_minutes: data.duration_minutes,
+    },
+  });
   return data;
 }
 
@@ -674,6 +724,16 @@ export async function finishCircleRoom(roomId) {
     visibility: data.visibility,
     duration_minutes: data.duration_minutes,
   });
+  void trackBehavioralEvent('circle_completed', {
+    userId: user.id,
+    circle_room_id: data.id,
+    source: data.visibility,
+    metadata: {
+      room_type: data.room_type,
+      visibility: data.visibility,
+      duration_minutes: data.duration_minutes,
+    },
+  });
   return data;
 }
 
@@ -689,6 +749,14 @@ export async function completeExpiredCircleRoom(roomId) {
     trackEvent('circle_expired_room_completed', {
       room_type: data?.room_type ?? 'unknown',
       visibility: data?.visibility ?? 'unknown',
+    });
+    void trackBehavioralEvent('circle_completed', {
+      circle_room_id: data.id,
+      source: 'expired_room',
+      metadata: {
+        room_type: data?.room_type ?? 'unknown',
+        visibility: data?.visibility ?? 'unknown',
+      },
     });
   }
   return data;

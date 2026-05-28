@@ -22,6 +22,7 @@ import {
   analyzeTaskActionability,
   buildActionableReplacement,
 } from '@/utils/actionability';
+import { trackBehavioralEvent } from '@/utils/behavioralEvents';
 import { buildCorrectionFromDraftChange, submitClassificationCorrection } from '@/utils/corrections';
 import {
   formatDateInput,
@@ -432,6 +433,20 @@ export default function TaskInputScreen() {
         }
       });
       rows.forEach((task) => trackTaskCreated(user.id, task));
+      rows.forEach((task) => {
+        void trackBehavioralEvent('task_created', {
+          userId: user.id,
+          task_id: task.id,
+          task_category: task.category,
+          difficulty_level: task.difficulty,
+          source: 'manual_input',
+          metadata: {
+            has_due_date: Boolean(task.due_date),
+            has_estimated_minutes: Boolean(task.estimated_minutes),
+            is_actionable: task.is_actionable !== false,
+          },
+        });
+      });
       savingRef.current = false;
       setIsSaving(false);
       router.replace('/(app)');

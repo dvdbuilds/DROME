@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
 
 import { trackEvent } from './analytics';
+import { trackBehavioralEvent } from './behavioralEvents';
 import { getNotificationPermissionStatus, scheduleLocalNotification } from './notifications';
 
 const LOCATION_CONTEXT_SETTINGS_KEY = 'drome_location_context_settings';
@@ -409,6 +410,14 @@ export async function sendNearbyReminderForCandidate({ candidate, opportunity } 
     category,
     source: opportunity.source ?? 'manual_test',
     result: 'sent',
+  });
+  void trackBehavioralEvent('nearby_reminder_sent', {
+    source: opportunity.source ?? 'manual_test',
+    metadata: {
+      category,
+      has_place_name: Boolean(opportunity.placeName),
+      distance_bucket: opportunity.distanceMeters == null ? 'unknown' : 'nearby',
+    },
   });
   return { ok: true, id: sendResult.id };
 }

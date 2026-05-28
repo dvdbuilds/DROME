@@ -43,20 +43,25 @@ export async function prewarmBreakdownCache({ limit = 50, force = false, source 
     return { ok: true, skipped: true, reason: 'fresh', count: status?.count ?? 0 };
   }
 
-  trackEvent('cache_prewarm_started', { source, prewarm_count: 0 });
-
   try {
     const { data: userData } = await supabase.auth.getUser();
     const userId = userData?.user?.id ?? null;
-    await prewarmDeviceCache(userId);
+    if (!userId) {
+      return { ok: false, reason: 'missing_user', count: 0 };
+    }
+    trackEvent('cache_prewarm_started', { source, prewarm_count: 0 });
+    const prewarmResult = await prewarmDeviceCache(userId, { limit: safeLimit });
+    if (!prewarmResult.ok) {
+      throw new Error(prewarmResult.reason ?? 'prewarm_failed');
+    }
     const status = {
       lastPrewarmAt: new Date().toISOString(),
-      count: safeLimit,
+      count: prewarmResult.count ?? 0,
       source,
     };
     await writePrewarmStatus(status);
-    trackEvent('cache_prewarm_completed', { source, prewarm_count: safeLimit });
-    return { ok: true, reason: null, count: safeLimit, status };
+    trackEvent('cache_prewarm_completed', { source, prewarm_count: prewarmResult.count ?? 0 });
+    return { ok: true, reason: null, count: prewarmResult.count ?? 0, status };
   } catch (error) {
     const status = {
       lastPrewarmAt: null,

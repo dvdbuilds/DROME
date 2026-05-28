@@ -280,7 +280,7 @@ function scoreCacheEntry(entry, scope = 'generic') {
 function createCacheMetadata({ entry = {}, scope, task, variantType, taskFamily, contextBucket }) {
   return {
     id: entry.id ?? null,
-    source: 'cache',
+    source: 'supabase_cache',
     cacheScope: scope,
     promptVersion: BREAKDOWN_PROMPT_VERSION,
     variantType,
@@ -352,8 +352,8 @@ async function getFromDeviceCache(title, options = {}) {
 
     return attachBreakdownMetadata(steps, {
       id: cached?.id ?? null,
-      source: 'cache',
-      cacheScope: 'local',
+      source: 'device_cache',
+      cacheScope: cached?.cache_scope ?? 'device',
       promptVersion: BREAKDOWN_PROMPT_VERSION,
       variantType: options.variantType ?? BREAKDOWN_VARIANTS.default,
       taskFamily: options.taskFamily,
@@ -384,6 +384,7 @@ async function saveToDeviceCache(title, steps, options = {}) {
         prompt_version: BREAKDOWN_PROMPT_VERSION,
         variant_type: variantType,
         steps,
+        cache_scope: options.cacheScope ?? options.scope ?? 'device',
         source: options.source ?? 'ai',
         used_count: 0,
         shown_count: 0,
@@ -391,10 +392,12 @@ async function saveToDeviceCache(title, steps, options = {}) {
         updated_at: new Date().toISOString(),
       }),
     );
+    return true;
   } catch (error) {
     if (__DEV__) {
       console.warn('[ai/breakdown] device cache write skipped:', error?.message ?? error);
     }
+    return false;
   }
 }
 
@@ -521,17 +524,18 @@ export async function queueCacheWrite(entry) {
 export async function saveToBothCaches(title, steps, options = {}) {
   const validSteps = validateSteps(steps);
   if (!validSteps) {
-    return;
+    return { ok: false, reason: 'invalid_steps' };
   }
 
   const variantType = options.variantType ?? BREAKDOWN_VARIANTS.default;
   const taskFamily = options.taskFamily ?? getTaskFamily(title, options.category);
   const contextBucket = options.contextBucket ?? {};
-  await saveToDeviceCache(title, validSteps, {
+  const savedDevice = await saveToDeviceCache(title, validSteps, {
     ...options,
     variantType,
     taskFamily,
     contextBucket,
+    cacheScope: 'device',
   });
   void queueCacheWrite({
     user_id: options.userId ?? null,
@@ -548,6 +552,14 @@ export async function saveToBothCaches(title, steps, options = {}) {
     shown_count: 1,
     used_count: 1,
   });
+  trackEvent('breakdown_cache_saved', {
+    source: options.source ?? 'ai',
+    cache_scope: options.scope ?? 'user',
+    task_family: taskFamily,
+    saved_device: Boolean(savedDevice),
+    saved_supabase_queue: true,
+  });
+  return { ok: true, savedDevice: Boolean(savedDevice), queuedSupabase: true };
 }
 
 export async function recordBreakdownFeedback(metadata = {}, feedbackType) {
@@ -754,33 +766,6 @@ export async function getBreakdown(
     prompt_version: BREAKDOWN_PROMPT_VERSION,
   });
 
-  if (isPremium && !isOnline) {
-    const fallback = offlineStarterBreakdown(task, {
-      variantType,
-      taskFamily,
-      contextBucket,
-      taskId: task?.id ?? null,
-      fallbackMessage: getOfflineBreakdownMessage({ premium: true }),
-    });
-    trackEvent('offline_breakdown_fallback_used', {
-      premium: true,
-      fallback_type: 'breakdown',
-    });
-    trackEvent('ai_fallback_used', {
-      premium: true,
-      fallback_type: 'breakdown',
-    });
-    trackEvent('breakdown_variant_shown', {
-      variant_type: variantType,
-      source: 'offline_template',
-      cache_scope: 'none',
-      task_family: taskFamily,
-      step_count: fallback.length,
-      prompt_version: BREAKDOWN_PROMPT_VERSION,
-    });
-    return fallback;
-  }
-
   const deviceSteps = await getFromDeviceCache(title, {
     variantType,
     taskFamily,
@@ -793,17 +778,22 @@ export async function getBreakdown(
     if (__DEV__) {
       console.log('[breakdown] cache selected', {
         variant_type: variantType,
-        cache_scope: 'local',
+        cache_scope: deviceSteps.breakdownMeta?.cacheScope ?? 'device',
         cache_hit: true,
         excluded_variant_count: excludeVariantIds.length,
         returned_variant_id: deviceSteps.breakdownMeta?.id ?? null,
         generated_new: false,
       });
     }
+    trackEvent('breakdown_cache_hit', {
+      source: 'device_cache',
+      cache_scope: deviceSteps.breakdownMeta?.cacheScope ?? 'device',
+      task_family: taskFamily,
+    });
     trackEvent('breakdown_variant_shown', {
       variant_type: variantType,
-      source: 'cache',
-      cache_scope: 'local',
+      source: 'device_cache',
+      cache_scope: deviceSteps.breakdownMeta?.cacheScope ?? 'device',
       task_family: taskFamily,
       step_count: deviceSteps.length,
       prompt_version: BREAKDOWN_PROMPT_VERSION,
@@ -811,17 +801,20 @@ export async function getBreakdown(
     return deviceSteps;
   }
 
-  const supabaseSteps = await getSupabaseCache(title, {
-    variantType,
-    taskFamily,
-    contextBucket,
-    userId,
-    category: task?.category,
-    task,
-    excludeVariantIds,
-    forceRegenerate,
-  });
+  const supabaseSteps = isOnline
+    ? await getSupabaseCache(title, {
+        variantType,
+        taskFamily,
+        contextBucket,
+        userId,
+        category: task?.category,
+        task,
+        excludeVariantIds,
+        forceRegenerate,
+      })
+    : null;
   if (supabaseSteps) {
+    const cacheScope = supabaseSteps.breakdownMeta?.cacheScope ?? 'generic';
     await saveToDeviceCache(title, supabaseSteps, {
       id: supabaseSteps.breakdownMeta?.id,
       variantType,
@@ -829,17 +822,63 @@ export async function getBreakdown(
       contextBucket,
       userId,
       category: task?.category,
-      source: 'cache',
+      source: 'supabase_cache',
+      cacheScope,
+    });
+    trackEvent('breakdown_cache_hit', {
+      source: 'supabase_cache',
+      cache_scope: cacheScope,
+      task_family: taskFamily,
+    });
+    trackEvent('breakdown_cache_saved', {
+      source: 'supabase_cache',
+      cache_scope: 'device',
+      task_family: taskFamily,
+      saved_device: true,
+      saved_supabase_queue: false,
     });
     trackEvent('breakdown_variant_shown', {
       variant_type: variantType,
-      source: 'cache',
-      cache_scope: supabaseSteps.breakdownMeta?.cacheScope ?? 'generic',
+      source: 'supabase_cache',
+      cache_scope: cacheScope,
       task_family: taskFamily,
       step_count: supabaseSteps.length,
       prompt_version: BREAKDOWN_PROMPT_VERSION,
     });
     return supabaseSteps;
+  }
+
+  trackEvent('breakdown_cache_miss', {
+    source: isOnline ? 'supabase_cache' : 'device_cache',
+    cache_scope: 'none',
+    task_family: taskFamily,
+  });
+
+  if (!isOnline) {
+    const fallback = offlineStarterBreakdown(task, {
+      variantType,
+      taskFamily,
+      contextBucket,
+      taskId: task?.id ?? null,
+      fallbackMessage: isPremium ? getOfflineBreakdownMessage({ premium: true }) : null,
+    });
+    trackEvent('offline_breakdown_fallback_used', {
+      premium: Boolean(isPremium),
+      fallback_type: 'breakdown',
+    });
+    trackEvent('ai_fallback_used', {
+      premium: Boolean(isPremium),
+      fallback_type: 'breakdown',
+    });
+    trackEvent('breakdown_variant_shown', {
+      variant_type: variantType,
+      source: 'offline_template',
+      cache_scope: 'none',
+      task_family: taskFamily,
+      step_count: fallback.length,
+      prompt_version: BREAKDOWN_PROMPT_VERSION,
+    });
+    return fallback;
   }
 
   if (!isPremium || !isOnline) {
@@ -944,48 +983,59 @@ export async function getBreakdown(
   return fallbackSteps;
 }
 
-export async function prewarmDeviceCache(userId) {
+export async function prewarmDeviceCache(userId, { limit = 50 } = {}) {
   if (!userId) {
-    return;
+    return { ok: false, reason: 'missing_user', count: 0 };
   }
 
   try {
     const network = await NetInfo.fetch();
     if (!network.isConnected) {
-      return;
+      return { ok: false, reason: 'offline', count: 0 };
     }
 
     const { data, error } = await supabase
       .from('breakdown_cache')
-      .select('task_title_normalized, micro_steps, steps, prompt_version, variant_type, task_family, context_bucket')
+      .select('id, scope, task_title_normalized, micro_steps, steps, prompt_version, variant_type, task_family, context_bucket, quality_score, used_count, shown_count')
       .eq('prompt_version', BREAKDOWN_PROMPT_VERSION)
       .eq('variant_type', BREAKDOWN_VARIANTS.default)
-      .order('times_served', { ascending: false })
-      .limit(50);
+      .in('scope', ['generic', 'shared_behavioral'])
+      .order('quality_score', { ascending: false })
+      .order('used_count', { ascending: false })
+      .order('shown_count', { ascending: false })
+      .limit(Math.max(1, Math.min(Number(limit) || 50, 100)));
 
     if (error) {
       throw error;
     }
 
-    await Promise.all(
-      (data ?? []).map((entry) => {
+    const results = await Promise.all(
+      (data ?? []).map(async (entry) => {
         const steps = validateSteps(entry.steps) ?? validateSteps(entry.micro_steps);
-        if (!steps) {
-          return Promise.resolve();
-        }
+        if (!steps || !entry.task_title_normalized) return false;
 
         return saveToDeviceCache(entry.task_title_normalized, steps, {
+          id: entry.id ?? null,
           variantType: BREAKDOWN_VARIANTS.default,
           taskFamily: entry.task_family,
           contextBucket: entry.context_bucket,
           userId,
-          source: 'cache',
+          source: 'supabase_cache',
+          cacheScope: entry.scope ?? 'generic',
         });
       }),
     );
+    const count = results.filter(Boolean).length;
+    trackEvent('breakdown_cache_prewarmed', {
+      source: 'supabase_cache',
+      cache_scope: 'device',
+      prewarm_count: count,
+    });
+    return { ok: true, reason: null, count };
   } catch (error) {
     if (__DEV__) {
       console.warn('[ai/breakdown] prewarm skipped:', error?.message ?? error);
     }
+    return { ok: false, reason: 'prewarm_failed', count: 0 };
   }
 }

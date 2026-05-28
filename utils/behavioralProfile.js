@@ -175,7 +175,7 @@ async function getRemoteBehavioralEvents(userId) {
   try {
     const { data, error } = await supabase
       .from('behavioral_events')
-      .select('event_type, hour_of_day, day_of_week, momentum_at_event, session_duration_at_event, difficulty_level, created_at')
+      .select('event_type, hour_of_day, day_of_week, momentum_at_event, work_period_duration_minutes, difficulty_level, created_at')
       .eq('user_id', userId)
       .order('created_at', { ascending: false })
       .limit(500);
@@ -278,9 +278,10 @@ export function computeBehavioralProfile(inputs = {}) {
     incrementCounter(dayCounts, DAY_NAMES[date.getDay()]);
   });
 
-  const periodDurations = workPeriods
-    .map((period) => safeNumber(period.duration_minutes))
-    .filter((value) => value !== null && value > 0);
+  const periodDurations = [
+    ...workPeriods.map((period) => safeNumber(period.duration_minutes)),
+    ...events.map((event) => safeNumber(event.work_period_duration_minutes)),
+  ].filter((value) => value !== null && value > 0);
   const periodDates = workPeriods
     .map((period) => parseDate(period.started_at))
     .filter(Boolean)
@@ -432,6 +433,20 @@ export async function refreshBehavioralProfileIfStale(userId, maxAgeHours = 24) 
 }
 
 export function getBehavioralProfileSummary(profile) {
+  const peakHours = Array.isArray(profile?.peak_hours) ? profile.peak_hours.map(Number).filter(Number.isFinite) : [];
+  const firstPeakHour = peakHours[0];
+  let strongestTimeBucket = null;
+  if (Number.isFinite(firstPeakHour)) {
+    if (firstPeakHour >= 5 && firstPeakHour <= 11) strongestTimeBucket = 'morning';
+    else if (firstPeakHour >= 12 && firstPeakHour <= 16) strongestTimeBucket = 'afternoon';
+    else if (firstPeakHour >= 17 && firstPeakHour <= 20) strongestTimeBucket = 'evening';
+    else strongestTimeBucket = 'night';
+  }
+  const completedSignals =
+    Number(profile?.completed_task_count ?? 0) +
+    Number(profile?.flow_state_count ?? 0) +
+    Number(profile?.rhythm_completion_count ?? 0);
+
   if (!profile) {
     return {
       peak_hours: [],
@@ -441,24 +456,27 @@ export function getBehavioralProfileSummary(profile) {
       preferred_step_count: null,
       best_notification_hour: null,
       momentum_avg: null,
+      strongest_time_bucket: null,
+      has_enough_data: false,
     };
   }
 
   return {
-    peak_hours: Array.isArray(profile.peak_hours) ? profile.peak_hours : [],
+    peak_hours: peakHours,
     peak_days: Array.isArray(profile.peak_days) ? profile.peak_days : [],
     category_skip_rates: profile.category_skip_rates ?? {},
     avg_skips_before_completion: safeNumber(profile.avg_skips_before_completion),
     preferred_step_count: safeNumber(profile.preferred_step_count),
     best_notification_hour: safeNumber(profile.best_notification_hour),
     momentum_avg: safeNumber(profile.momentum_avg),
+    strongest_time_bucket: strongestTimeBucket,
+    has_enough_data: completedSignals >= 5,
   };
 }
 
 export function getBehavioralProfileInsight(profile) {
-  const hours = Array.isArray(profile?.peak_hours) ? profile.peak_hours : [];
-  if (hours.length === 0) return null;
-  const hour = Number(hours[0]);
+  const summary = getBehavioralProfileSummary(profile);
+  const hour = Number(summary.peak_hours[0]);
   if (!Number.isFinite(hour)) return null;
   const suffix = hour >= 12 ? 'PM' : 'AM';
   const displayHour = hour % 12 === 0 ? 12 : hour % 12;

@@ -242,6 +242,7 @@ export async function getBreakdownWithClaude(task, userProfile = {}, options = {
           preferred_step_count: userProfile?.preferred_step_count,
           momentum: userProfile?.momentum ?? userProfile?.momentum_avg,
           current_hour: new Date().getHours(),
+          behavioral_profile_summary: userProfile?.behavioral_profile_summary ?? null,
         },
         user_id: options.userId ?? userProfile?.id ?? userProfile?.user_id,
         is_premium: options.isPremium === true,

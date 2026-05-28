@@ -20,7 +20,7 @@ const CORS_HEADERS = {
 
 const SYSTEM_PROMPT = `You are DROME's behavioral execution assistant.
 You help users start tasks they may be avoiding.
-You do not motivate, hype, shame, or lecture.
+You do not motivate, hype, judge, or lecture.
 You turn a task into small physical actions.
 
 Breakdown philosophy:
@@ -187,6 +187,8 @@ function allowsInstructionalBreakdown(title: string) {
 }
 
 function safeUserProfile(profile: Record<string, unknown> | null) {
+  const summary = profile?.behavioral_profile_summary as Record<string, unknown> | null;
+  const summaryPreferredStepCount = safeNumber(summary?.preferred_step_count, null);
   return {
     peak_hours: profile?.peak_hours ?? null,
     most_skipped_category: sanitizeForPrompt(profile?.most_skipped_category, 40) || null,
@@ -198,6 +200,16 @@ function safeUserProfile(profile: Record<string, unknown> | null) {
       5,
       Math.min(180, safeNumber(profile?.avg_work_period_minutes, 25) ?? 25),
     ),
+    behavioral_profile_summary: {
+      strongest_time_bucket: sanitizeForPrompt(summary?.strongest_time_bucket, 20) || null,
+      preferred_step_count:
+        summaryPreferredStepCount == null
+          ? null
+          : Math.max(3, Math.min(7, summaryPreferredStepCount)),
+      avg_skips_before_completion: safeNumber(summary?.avg_skips_before_completion, null),
+      momentum_avg: safeNumber(summary?.momentum_avg, null),
+      has_enough_data: summary?.has_enough_data === true,
+    },
   };
 }
 
@@ -328,6 +340,8 @@ Important:
 - Instructional/tutorial output is allowed only if "instructional_output_allowed" below is true.
 - If instructional output is not allowed, do not explain the domain process. Help the user begin.
 - Lower momentum or high skip count means the first steps should be more physical and easier.
+- If behavioral profile data exists, adapt step count to preferred_step_count, make the first step smaller when avg_skips_before_completion is high, and keep the tone practical.
+- Avoid judgment, pressure, or motivational language.
 - Variant request: ${variantInstruction}
 
 Task context:
@@ -351,7 +365,8 @@ User context:
   "preferred_step_count": ${JSON.stringify(profile.preferred_step_count)},
   "momentum": ${JSON.stringify(profile.momentum)},
   "current_hour": ${JSON.stringify(profile.current_hour)},
-  "avg_work_period_minutes": ${JSON.stringify(profile.avg_work_period_minutes)}
+  "avg_work_period_minutes": ${JSON.stringify(profile.avg_work_period_minutes)},
+  "behavioral_profile_summary": ${JSON.stringify(profile.behavioral_profile_summary)}
 }
 
 Task title:

@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { trackEvent } from './analytics';
+import { getBehavioralProfile, getBehavioralProfileSummary } from './behavioralProfile';
 import {
   areRhythmRemindersEnabled,
   areTaskRemindersEnabled,
@@ -8,6 +9,7 @@ import {
   getReminderPreferences,
   scheduleLocalNotification,
 } from './notifications';
+import { supabase } from './supabase';
 
 const SMART_REMINDER_IDS_KEY = 'smart_reminder_ids';
 const PREFERRED_TIME_HOURS = {
@@ -28,6 +30,26 @@ function safeReason(reason, extra = {}) {
 function normalizePreferredTime(value) {
   const normalized = String(value ?? '').trim().toLowerCase();
   return PREFERRED_TIME_HOURS[normalized] ? normalized : null;
+}
+
+function preferredTimeFromProfileSummary(summary = {}) {
+  return normalizePreferredTime(summary.strongest_time_bucket);
+}
+
+function getProfileReminderHour(summary = {}) {
+  const hour = Number(summary.best_notification_hour);
+  return Number.isFinite(hour) && hour >= 0 && hour <= 23 ? Math.round(hour) : null;
+}
+
+async function resolveBehavioralProfileSummary(explicitProfile = null) {
+  if (explicitProfile) return getBehavioralProfileSummary(explicitProfile);
+  try {
+    const { data } = await supabase.auth.getUser();
+    const profile = data?.user?.id ? await getBehavioralProfile(data.user.id) : null;
+    return getBehavioralProfileSummary(profile);
+  } catch {
+    return getBehavioralProfileSummary(null);
+  }
 }
 
 function parseClockTime(value) {
@@ -130,7 +152,17 @@ export function getReminderTimeForPreferredPeriod(preferredTime) {
   return nextDateAt(PREFERRED_TIME_HOURS[normalized], 0);
 }
 
-function getTaskReminderDate(task = {}) {
+function getReminderTimeFromProfileOrPreference(profileSummary = {}, preferredTime = null, fallback = 'evening') {
+  const bestHour = getProfileReminderHour(profileSummary);
+  if (bestHour !== null) {
+    return nextDateAt(bestHour, 0);
+  }
+  return getReminderTimeForPreferredPeriod(
+    normalizePreferredTime(preferredTime) ?? preferredTimeFromProfileSummary(profileSummary) ?? fallback,
+  );
+}
+
+function getTaskReminderDate(task = {}, profileSummary = {}) {
   const dueDate = task.due_date ?? task.data?.due_date ?? null;
   const dueTime = parseClockTime(task.due_time ?? task.data?.due_time);
   const preferredTime = normalizePreferredTime(task.preferred_time ?? task.data?.preferred_time);
@@ -140,18 +172,18 @@ function getTaskReminderDate(task = {}) {
   }
 
   if (dueDate) {
-    const hour = PREFERRED_TIME_HOURS[preferredTime ?? 'morning'];
+    const hour = getProfileReminderHour(profileSummary) ?? PREFERRED_TIME_HOURS[preferredTime ?? 'morning'];
     return nextDateAt(hour, 0, dueDate);
   }
 
   if (preferredTime) {
-    return getReminderTimeForPreferredPeriod(preferredTime);
+    return getReminderTimeFromProfileOrPreference(profileSummary, preferredTime);
   }
 
   return null;
 }
 
-function getRhythmReminderDate(rhythm = {}) {
+function getRhythmReminderDate(rhythm = {}, profileSummary = {}) {
   const scheduledTime = parseClockTime(rhythm.scheduled_time ?? rhythm.data?.scheduled_time);
   if (scheduledTime) {
     return nextDateAt(scheduledTime.hour, scheduledTime.minute);
@@ -159,17 +191,17 @@ function getRhythmReminderDate(rhythm = {}) {
 
   const preferredTime = normalizePreferredTime(rhythm.preferred_time ?? rhythm.data?.preferred_time);
   if (preferredTime) {
-    return getReminderTimeForPreferredPeriod(preferredTime);
+    return getReminderTimeFromProfileOrPreference(profileSummary, preferredTime);
   }
 
   const hasRecurrence =
     Boolean(rhythm.frequency ?? rhythm.data?.frequency) ||
     Boolean(rhythm.target_frequency_count ?? rhythm.data?.target_frequency_count) ||
     Boolean(rhythm.target_frequency_unit ?? rhythm.data?.target_frequency_unit);
-  return hasRecurrence ? getReminderTimeForPreferredPeriod('evening') : null;
+  return hasRecurrence ? getReminderTimeFromProfileOrPreference(profileSummary, null, 'evening') : null;
 }
 
-export async function shouldScheduleReminderForTask(task = {}) {
+export async function shouldScheduleReminderForTask(task = {}, options = {}) {
   if (!(await areTaskRemindersEnabled())) {
     return false;
   }
@@ -183,10 +215,11 @@ export async function shouldScheduleReminderForTask(task = {}) {
     return false;
   }
 
-  return Boolean(getItemId(task) && getTaskReminderDate(task));
+  const profileSummary = options.profileSummary ?? getBehavioralProfileSummary(options.behavioralProfile);
+  return Boolean(getItemId(task) && getTaskReminderDate(task, profileSummary));
 }
 
-export async function shouldScheduleReminderForRhythm(rhythm = {}) {
+export async function shouldScheduleReminderForRhythm(rhythm = {}, options = {}) {
   if (!(await areRhythmRemindersEnabled())) {
     return false;
   }
@@ -200,17 +233,19 @@ export async function shouldScheduleReminderForRhythm(rhythm = {}) {
     return false;
   }
 
-  return Boolean(getItemId(rhythm) && getRhythmReminderDate(rhythm));
+  const profileSummary = options.profileSummary ?? getBehavioralProfileSummary(options.behavioralProfile);
+  return Boolean(getItemId(rhythm) && getRhythmReminderDate(rhythm, profileSummary));
 }
 
-export async function scheduleSmartTaskReminder(task = {}) {
-  if (!(await shouldScheduleReminderForTask(task))) {
+export async function scheduleSmartTaskReminder(task = {}, options = {}) {
+  const profileSummary = options.profileSummary ?? getBehavioralProfileSummary(options.behavioralProfile);
+  if (!(await shouldScheduleReminderForTask(task, { profileSummary }))) {
     return safeReason('not_eligible');
   }
 
   const itemId = getItemId(task);
   const key = reminderKey('task', itemId);
-  const date = getTaskReminderDate(task);
+  const date = getTaskReminderDate(task, profileSummary);
   await cancelExistingSmartReminder(key);
 
   const result = await scheduleLocalNotification({
@@ -229,22 +264,30 @@ export async function scheduleSmartTaskReminder(task = {}) {
     await replaceSmartReminderId(key, result.id);
     trackEvent('smart_task_reminder_scheduled', {
       type: 'task',
-      preferred_time: normalizePreferredTime(task.preferred_time ?? task.data?.preferred_time),
+      preferred_time:
+        normalizePreferredTime(task.preferred_time ?? task.data?.preferred_time) ??
+        preferredTimeFromProfileSummary(profileSummary),
       scheduled_bucket: scheduledBucket(date),
+    });
+    trackEvent('behavioral_profile_used_for_reminder', {
+      has_enough_data: profileSummary.has_enough_data,
+      strongest_time_bucket: profileSummary.strongest_time_bucket,
+      has_best_notification_hour: profileSummary.best_notification_hour != null,
     });
   }
 
   return result;
 }
 
-export async function scheduleSmartRhythmReminder(rhythm = {}) {
-  if (!(await shouldScheduleReminderForRhythm(rhythm))) {
+export async function scheduleSmartRhythmReminder(rhythm = {}, options = {}) {
+  const profileSummary = options.profileSummary ?? getBehavioralProfileSummary(options.behavioralProfile);
+  if (!(await shouldScheduleReminderForRhythm(rhythm, { profileSummary }))) {
     return safeReason('not_eligible');
   }
 
   const itemId = getItemId(rhythm);
   const key = reminderKey('rhythm', itemId);
-  const date = getRhythmReminderDate(rhythm);
+  const date = getRhythmReminderDate(rhythm, profileSummary);
   await cancelExistingSmartReminder(key);
 
   const result = await scheduleLocalNotification({
@@ -263,24 +306,32 @@ export async function scheduleSmartRhythmReminder(rhythm = {}) {
     await replaceSmartReminderId(key, result.id);
     trackEvent('smart_rhythm_reminder_scheduled', {
       type: 'rhythm',
-      preferred_time: normalizePreferredTime(rhythm.preferred_time ?? rhythm.data?.preferred_time),
+      preferred_time:
+        normalizePreferredTime(rhythm.preferred_time ?? rhythm.data?.preferred_time) ??
+        preferredTimeFromProfileSummary(profileSummary),
       scheduled_bucket: scheduledBucket(date),
+    });
+    trackEvent('behavioral_profile_used_for_reminder', {
+      has_enough_data: profileSummary.has_enough_data,
+      strongest_time_bucket: profileSummary.strongest_time_bucket,
+      has_best_notification_hour: profileSummary.best_notification_hour != null,
     });
   }
 
   return result;
 }
 
-export async function refreshSmartReminders({ tasks = [], rhythms = [] } = {}) {
+export async function refreshSmartReminders({ tasks = [], rhythms = [], behavioralProfile = null } = {}) {
   const taskResults = [];
   const rhythmResults = [];
+  const profileSummary = await resolveBehavioralProfileSummary(behavioralProfile);
 
   for (const task of tasks) {
-    taskResults.push(await scheduleSmartTaskReminder(task));
+    taskResults.push(await scheduleSmartTaskReminder(task, { profileSummary }));
   }
 
   for (const rhythm of rhythms) {
-    rhythmResults.push(await scheduleSmartRhythmReminder(rhythm));
+    rhythmResults.push(await scheduleSmartRhythmReminder(rhythm, { profileSummary }));
   }
 
   const taskScheduled = taskResults.filter((result) => result.ok).length;

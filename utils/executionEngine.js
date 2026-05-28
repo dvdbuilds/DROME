@@ -69,6 +69,16 @@ function getTimeBucketForHour(hour) {
   return 'night';
 }
 
+function strongestBucketMatches(profile = {}, now = new Date()) {
+  let bucket = String(profile.strongest_time_bucket ?? profile.behavioral_profile_summary?.strongest_time_bucket ?? '')
+    .trim()
+    .toLowerCase();
+  if (!bucket && Array.isArray(profile.peak_hours) && profile.peak_hours.length > 0) {
+    bucket = getTimeBucketForHour(Number(profile.peak_hours[0]));
+  }
+  return Boolean(bucket) && getTimeBucketForHour(currentHour(now)) === bucket;
+}
+
 function preferredTimeMatches(preferredTime, now = new Date()) {
   const normalized = String(preferredTime ?? '').trim().toLowerCase();
   if (!normalized || normalized === 'anytime') return false;
@@ -376,7 +386,7 @@ export function scoreTaskForExecution(task = {}, context = {}) {
     if (categorySkipRate <= 0.25) {
       score += 5;
       reasons.push('profile_low_skip_category');
-    } else if (categorySkipRate >= 0.55 && momentum < 40) {
+    } else if (categorySkipRate >= 0.55 && momentum < 30) {
       score -= 8;
       reasons.push('profile_high_skip_category_low_momentum');
     }
@@ -385,6 +395,10 @@ export function scoreTaskForExecution(task = {}, context = {}) {
   if (arrayIncludesNumber(profile.peak_hours, currentHour(now))) {
     score += 5;
     reasons.push('profile_peak_hour');
+  }
+  if (strongestBucketMatches(profile, now)) {
+    score += 4;
+    reasons.push('profile_strongest_time_bucket');
   }
 
   return { task, score, reasons };

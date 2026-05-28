@@ -7,7 +7,11 @@ import CoachMarkTour from '@/components/CoachMarkTour';
 import { fonts } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { useAuth } from '@/utils/AuthContext';
-import { getBehavioralProfile, getBehavioralProfileInsight } from '@/utils/behavioralProfile';
+import {
+  getBehavioralProfile,
+  getBehavioralProfileInsight,
+  getBehavioralProfileSummary,
+} from '@/utils/behavioralProfile';
 import { getRecentWorkSummary, restoreGlobalProgress } from '@/utils/globalProgress';
 import { formatDuration, getFlowStateStats } from '@/utils/flowState';
 import { trackEvent } from '@/utils/analytics';
@@ -59,6 +63,12 @@ export default function InsightsScreen() {
     trackEvent('flow_state_insights_viewed', {
       has_flow_state_data: Number(nextFlowStateStats?.flow_state_count_7d ?? 0) > 0,
     });
+    const profileSummary = getBehavioralProfileSummary(nextBehavioralProfile);
+    trackEvent('behavioral_profile_insight_shown', {
+      has_enough_data: profileSummary.has_enough_data,
+      strongest_time_bucket: profileSummary.strongest_time_bucket,
+      has_best_notification_hour: profileSummary.best_notification_hour != null,
+    });
   }, [user?.id]);
 
   useFocusEffect(
@@ -90,7 +100,15 @@ export default function InsightsScreen() {
     },
   ];
   const hasFlowStateData = Number(flowStateStats?.flow_state_count_7d ?? 0) > 0;
-  const behavioralInsight = getBehavioralProfileInsight(behavioralProfile);
+  const behavioralSummary = getBehavioralProfileSummary(behavioralProfile);
+  const behavioralInsight = behavioralSummary.has_enough_data
+    ? getBehavioralProfileInsight(behavioralProfile)
+    : 'DROME is still learning your rhythm.';
+  const completionBalanceInsight =
+    behavioralSummary.has_enough_data &&
+    Number(behavioralProfile?.completed_task_count ?? 0) > Number(behavioralProfile?.skipped_task_count ?? 0)
+      ? "You've completed more tasks than skipped recently."
+      : null;
   const flowStateCards = [
     {
       label: 'Flow States this week',
@@ -160,6 +178,11 @@ export default function InsightsScreen() {
       {behavioralInsight ? (
         <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]}>
           <Text style={[styles.bodyText, { color: colors.textMuted }]}>{behavioralInsight}</Text>
+          {completionBalanceInsight ? (
+            <Text style={[styles.bodyText, { color: colors.textMuted, marginTop: 8 }]}>
+              {completionBalanceInsight}
+            </Text>
+          ) : null}
         </View>
       ) : null}
       <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]}>

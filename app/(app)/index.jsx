@@ -71,7 +71,11 @@ import {
   skipTask,
 } from '@/utils/taskManager';
 import { restoreRecentWorkPeriods, trackWorkActivity } from '@/utils/workPeriods';
-import { updateRhythmProgressAfterCompletion } from '@/utils/rhythmProgress';
+import { getRhythms } from '@/utils/rhythmManager';
+import {
+  getDueRhythmExecutionItems,
+  markRhythmCompletedFromExecution,
+} from '@/utils/rhythmDue';
 import { stableItemKey } from '@/utils/dedupe';
 import FloatingActionMenu from '@/components/FloatingActionMenu';
 
@@ -126,7 +130,7 @@ function getTimingLabel(task) {
 }
 
 function getTaskMeta(task) {
-  if (task?.type === 'rhythm_instance' && Number(task?.streak) > 0) {
+  if ((task?.type === 'rhythm_instance' || task?.type === 'rhythm') && Number(task?.streak) > 0) {
     return 'Rhythm ready';
   }
 
@@ -168,11 +172,26 @@ function sameTaskIdentity(a, b) {
 }
 
 function getTaskCategory(task) {
-  if (task?.type === 'rhythm_instance') {
-    return "TODAY'S RHYTHM";
+  if (task?.type === 'rhythm_instance' || task?.type === 'rhythm') {
+    return 'DUE RHYTHM';
   }
 
   return "TODAY'S TASK";
+}
+
+function isRhythmExecutionItem(item) {
+  return item?.type === 'rhythm' || item?.type === 'rhythm_instance' || item?.source === 'rhythm';
+}
+
+function dedupeExecutionItems(items = []) {
+  const unique = [];
+  for (const item of items) {
+    if (!item) continue;
+    if (!unique.some((existing) => sameTaskIdentity(existing, item))) {
+      unique.push(item);
+    }
+  }
+  return unique;
 }
 
 function DifficultyDots({ level, color, muted }) {
@@ -223,6 +242,7 @@ export default function HomeScreen() {
   const completedBreakdownTrackedRef = useRef(false);
   const breakdownTaskSignatureRef = useRef(null);
   const selectedTaskTrackedRef = useRef(null);
+  const surfacedRhythmTrackedRef = useRef(new Set());
 
   const cardTranslateX = useSharedValue(0);
   const cardOpacity = useSharedValue(1);
@@ -335,6 +355,30 @@ export default function HomeScreen() {
     return () => subscription.remove();
   }, [user?.id]);
 
+  const mergeDueRhythmItems = useCallback(async (items = []) => {
+    if (!user?.id) return items;
+
+    try {
+      const rhythms = await getRhythms(user.id);
+      const rhythmItems = getDueRhythmExecutionItems(rhythms, new Date());
+      rhythmItems.forEach((item) => {
+        if (surfacedRhythmTrackedRef.current.has(item.id)) return;
+        surfacedRhythmTrackedRef.current.add(item.id);
+        trackEvent('rhythm_surfaced_in_execution', {
+          urgency: item.rhythm_urgency ?? null,
+          preferred_time: item.preferred_time ?? null,
+          difficulty_level: normalizeDifficultyLevel(item),
+        });
+      });
+      return dedupeExecutionItems([...items, ...rhythmItems]);
+    } catch (error) {
+      if (__DEV__) {
+        console.warn('[home] due rhythm load skipped:', error?.message ?? error);
+      }
+      return items;
+    }
+  }, [user?.id]);
+
   const loadQueue = useCallback(async () => {
     if (!user?.id) {
       setIsLoading(false);
@@ -346,7 +390,7 @@ export default function HomeScreen() {
     try {
       const localTasks = await getExecutionQueue(user.id, { localOnly: true });
       if (localTasks.length > 0) {
-        setQueue(localTasks);
+        setQueue(await mergeDueRhythmItems(localTasks));
         setIsLoading(false);
       } else {
         setIsLoading(true);
@@ -365,7 +409,8 @@ export default function HomeScreen() {
           title: tasks[0]?.title ?? null,
         });
       }
-      setQueue(tasks);
+      const executableItems = await mergeDueRhythmItems(tasks);
+      setQueue(executableItems);
       const effectiveSessionState = {
         ...nextSessionState,
         momentum: nextMomentumState.momentum,
@@ -375,18 +420,18 @@ export default function HomeScreen() {
       setSessionState(effectiveSessionState);
       setExecutionMomentumState(nextMomentumState);
       trackHomeOpened(user.id, {
-        has_active_item: tasks.length > 0,
-        active_item_type: tasks[0]?.type ?? null,
-        queue_count: tasks.length,
+        has_active_item: executableItems.length > 0,
+        active_item_type: executableItems[0]?.type ?? null,
+        queue_count: executableItems.length,
       });
       if (!sessionTrackedRef.current) {
         trackSessionStarted(user.id, focusTaskId ? 'notification' : 'fresh', {
-          tasks_in_queue: tasks.length,
+          tasks_in_queue: executableItems.length,
         });
         sessionTrackedRef.current = true;
       }
-      setSkippedTaskId((id) => (tasks.some((task) => task.id !== id) ? id : null));
-      return { tasks, session: effectiveSessionState };
+      setSkippedTaskId((id) => (executableItems.some((task) => task.id === id) ? id : null));
+      return { tasks: executableItems, session: effectiveSessionState };
     } catch (error) {
       if (__DEV__) {
         if (__DEV__) console.log('[home] fetch error:', error?.message ?? error);
@@ -397,7 +442,7 @@ export default function HomeScreen() {
     } finally {
       setIsLoading(false);
     }
-  }, [focusTaskId, user?.id]);
+  }, [focusTaskId, mergeDueRhythmItems, user?.id]);
 
   useEffect(() => {
     void loadQueue();
@@ -647,10 +692,19 @@ export default function HomeScreen() {
       }
 
       try {
+        const isRhythmItem = isRhythmExecutionItem(currentTask);
         const result =
           action === 'complete'
-            ? await completeTask(currentTask.id, user.id)
-            : await skipTask(currentTask.id, user.id);
+            ? isRhythmItem
+              ? await markRhythmCompletedFromExecution(currentTask.id)
+              : await completeTask(currentTask.id, user.id)
+            : isRhythmItem
+              ? {
+                  ok: true,
+                  deferredUntil: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+                  message: 'Later for now.',
+                }
+              : await skipTask(currentTask.id, user.id);
 
         if (typeof result?.momentum === 'number') {
           setSessionState((state) => ({
@@ -660,17 +714,19 @@ export default function HomeScreen() {
         }
 
         try {
-          const nextMomentumState = await applyMomentumEvent(
-            action === 'complete' ? 'task_completed' : 'task_skipped',
-            currentTask,
-          );
-          setExecutionMomentumState(nextMomentumState);
-          setSessionState((state) => ({
-            ...(state ?? {}),
-            momentum: nextMomentumState.momentum,
-            consecutiveSkips: nextMomentumState.consecutiveSkips,
-            difficultyLevel: nextMomentumState.currentFloorLevel,
-          }));
+          if (!(isRhythmItem && action === 'skip')) {
+            const nextMomentumState = await applyMomentumEvent(
+              action === 'complete' ? 'task_completed' : 'task_skipped',
+              currentTask,
+            );
+            setExecutionMomentumState(nextMomentumState);
+            setSessionState((state) => ({
+              ...(state ?? {}),
+              momentum: nextMomentumState.momentum,
+              consecutiveSkips: nextMomentumState.consecutiveSkips,
+              difficultyLevel: nextMomentumState.currentFloorLevel,
+            }));
+          }
         } catch (momentumError) {
           if (__DEV__) {
             console.warn('[execution-engine] momentum update skipped:', momentumError?.message ?? momentumError);
@@ -679,7 +735,7 @@ export default function HomeScreen() {
 
         if (action === 'complete') {
           void trackWorkActivity(
-            currentTask.type === 'rhythm_instance' ? 'rhythm_completed' : 'task_completed',
+            isRhythmItem ? 'rhythm_completed' : 'task_completed',
             {
               userId: user.id,
               momentum: result?.momentum,
@@ -688,15 +744,7 @@ export default function HomeScreen() {
           if (isBreakdownOpen && breakdownMeta) {
             void recordBreakdownFeedback(breakdownMeta, 'completed_after_shown');
           }
-          trackTaskCompleted(user.id, currentTask, {
-            momentum: result?.momentum,
-            was_broken_down: isBreakdownOpen,
-          });
-          if (currentTask.type === 'rhythm_instance') {
-            void updateRhythmProgressAfterCompletion(result?.rhythm ?? currentTask, {
-              userId: user.id,
-              dueKey: currentTask.due_key,
-            });
+          if (isRhythmItem) {
             trackRhythmCompleted(user.id, currentTask, {
               timing_state: result?.timingState ?? currentTask.timing_state,
               was_due: (result?.timingState ?? currentTask.timing_state) === 'due',
@@ -704,6 +752,10 @@ export default function HomeScreen() {
             });
             setFollowUpSuggestion(null);
           } else {
+            trackTaskCompleted(user.id, currentTask, {
+              momentum: result?.momentum,
+              was_broken_down: isBreakdownOpen,
+            });
             const suggestion = suggestFollowUpTask(currentTask, { category: currentTask.category });
             if (shouldShowFollowUpSuggestion(suggestion)) {
               setFollowUpSuggestion(suggestion);
@@ -716,19 +768,36 @@ export default function HomeScreen() {
             }
           }
         } else {
-          void trackWorkActivity('task_skipped', {
+          void trackWorkActivity(isRhythmItem ? 'rhythm_deferred' : 'task_skipped', {
             userId: user.id,
             momentum: result?.momentum,
           });
           if (isBreakdownOpen && breakdownMeta) {
             void recordBreakdownFeedback(breakdownMeta, 'skipped_after_shown');
           }
-          trackTaskSkipped(user.id, currentTask, {
-            momentum_at_skip: result?.momentum,
-          });
-          if (currentTask.type === 'rhythm_instance') {
+          if (isRhythmItem) {
             trackRhythmSkipped(user.id, currentTask, {
               timing_state: result?.timingState ?? currentTask.timing_state,
+            });
+            void trackBehavioralEvent('rhythm_skipped', {
+              userId: user.id,
+              rhythm_id: currentTask.rhythm_id,
+              task_category: currentTask.category,
+              difficulty_level: normalizeDifficultyLevel(currentTask),
+              source: 'execution',
+              metadata: {
+                action: 'deferred',
+                urgency: currentTask.rhythm_urgency ?? null,
+              },
+            });
+            trackEvent('rhythm_deferred_from_execution', {
+              urgency: currentTask.rhythm_urgency ?? null,
+              preferred_time: currentTask.preferred_time ?? null,
+              difficulty_level: normalizeDifficultyLevel(currentTask),
+            });
+          } else {
+            trackTaskSkipped(user.id, currentTask, {
+              momentum_at_skip: result?.momentum,
             });
           }
         }
@@ -1820,7 +1889,7 @@ export default function HomeScreen() {
                     {allBreakdownStepsComplete ? (
                       <View style={stylesThemed.breakdownDonePrompt}>
                         <Text style={stylesThemed.breakdownDonePromptText}>
-                          Mark this task done?
+                          {isRhythmExecutionItem(currentTask) ? 'Mark this rhythm done?' : 'Mark this task done?'}
                         </Text>
                       </View>
                     ) : null}
@@ -1918,7 +1987,9 @@ export default function HomeScreen() {
                       style={stylesThemed.secondaryButton}
                       onPress={() => animateCardOut('left', 'skip')}
                       disabled={isAnimating || !currentTask}>
-                      <Text style={stylesThemed.secondaryText}>Skip</Text>
+                      <Text style={stylesThemed.secondaryText}>
+                        {isRhythmExecutionItem(currentTask) ? 'Later' : 'Skip'}
+                      </Text>
                     </Pressable>
                     <Pressable
                       style={[stylesThemed.secondaryButton, { minHeight: 36 }]}

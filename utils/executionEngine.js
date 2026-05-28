@@ -22,6 +22,13 @@ const COMPLETION_DELTAS = {
   5: 28,
 };
 
+const RHYTHM_URGENCY_BOOSTS = {
+  low: 5,
+  medium: 12,
+  high: 22,
+  critical: 35,
+};
+
 const TIME_BUCKETS = {
   morning: [5, 12],
   afternoon: [12, 17],
@@ -99,9 +106,13 @@ function isInactiveTask(task = {}) {
   const status = String(task.status ?? '').trim().toLowerCase();
   return (
     Boolean(task.deleted_at || task.archived_at) ||
-    ['completed', 'complete', 'done', 'archived', 'deleted'].includes(status) ||
+    ['completed', 'complete', 'done', 'archived', 'deleted', 'paused'].includes(status) ||
     task.is_actionable === false
   );
+}
+
+function isRhythmExecutionItem(task = {}) {
+  return task.type === 'rhythm' || task.type === 'rhythm_instance' || task.source === 'rhythm';
 }
 
 function dueScore(task = {}, now = new Date(), reasons = []) {
@@ -364,9 +375,12 @@ export function scoreTaskForExecution(task = {}, context = {}) {
     reasons.push('below_floor');
   }
 
-  if (task.type === 'rhythm_instance' || task.source === 'rhythm') {
-    score += 12;
+  if (isRhythmExecutionItem(task)) {
+    const urgency = String(task.rhythm_urgency ?? 'medium').toLowerCase();
+    const urgencyBoost = RHYTHM_URGENCY_BOOSTS[urgency] ?? RHYTHM_URGENCY_BOOSTS.medium;
+    score += 12 + urgencyBoost;
     reasons.push('rhythm_due');
+    reasons.push(`rhythm_${urgency}`);
   }
 
   const skipCount = Math.max(0, Number(task.skip_count ?? task.defer_count ?? 0) || 0);

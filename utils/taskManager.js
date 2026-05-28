@@ -15,12 +15,15 @@ import { dedupeByStableId } from './dedupe';
 import { processSyncQueue } from './sync';
 import {
   completeRhythm,
-  getRhythmDueKey,
   getRhythmTimingState,
   getRhythms,
-  isRhythmDue,
   updateRhythm,
 } from './rhythmManager';
+import {
+  getDueRhythmExecutionItems,
+  isRhythmDue,
+  rhythmToExecutionItem,
+} from './rhythmDue';
 import { getDurationFitScore, getEstimatedMinutes } from './duration';
 import { formatDateInput } from './dateTime';
 
@@ -71,7 +74,7 @@ function asRemoteTaskId(task, fallbackId) {
 }
 
 function isRhythmInstanceId(id) {
-  return String(id ?? '').startsWith('rhythm_instance:');
+  return String(id ?? '').startsWith('rhythm_instance:') || String(id ?? '').startsWith('rhythm:');
 }
 
 function parseRhythmInstanceId(id) {
@@ -133,7 +136,7 @@ function getPreferredTimeWindow(preferredTime) {
 }
 
 function getTaskTimingScore(task, now = new Date()) {
-  if (task?.type === 'rhythm_instance') {
+  if (task?.type === 'rhythm_instance' || task?.type === 'rhythm') {
     return 0;
   }
 
@@ -180,48 +183,7 @@ function getTaskTimingScore(task, now = new Date()) {
 }
 
 export function createRhythmInstance(rhythm) {
-  if (!rhythm?.id || rhythm.status === 'archived' || rhythm.deleted_at) {
-    return null;
-  }
-
-  const period = getRhythmDueKey(rhythm);
-  const timing = getRhythmTimingState(rhythm);
-  const rhythmId = rhythm.remote_id ?? rhythm.id;
-
-  return {
-    id: `rhythm_instance:${rhythmId}:${period}`,
-    type: 'rhythm_instance',
-    source: 'rhythm',
-    rhythm_id: rhythmId,
-    status: 'active',
-    due_key: period,
-    timing_state: timing.state,
-    timing_reason: timing.reason,
-    timing: timing,
-    local_rhythm_id: rhythm.local_id ?? null,
-    local_id: rhythm.local_id ?? null,
-    remote_id: rhythm.remote_id ?? null,
-    title: rhythm.title,
-    frequency: rhythm.frequency ?? null,
-    scheduling_style: rhythm.scheduling_style ?? null,
-    fixed_days: rhythm.fixed_days ?? null,
-    preferred_days: rhythm.preferred_days ?? null,
-    fixed_dates: rhythm.fixed_dates ?? null,
-    preferred_dates: rhythm.preferred_dates ?? null,
-    category: rhythm.category ?? 'rhythm',
-    importance: rhythm.importance ?? 'a_lot',
-    difficulty: difficultyFromRhythm(rhythm),
-    estimated_minutes: rhythm.estimated_minutes ?? null,
-    preferred_time: rhythm.preferred_time ?? null,
-    scheduled_time: rhythm.scheduled_time ?? null,
-    next_due_at: rhythm.next_due_at ?? null,
-    due_date: rhythm.next_due_at ?? null,
-    streak: rhythm.current_streak ?? 0,
-    current_streak: rhythm.current_streak ?? 0,
-    micro_steps: rhythm.micro_steps ?? null,
-    created_at: rhythm.next_due_at ?? rhythm.created_at ?? new Date().toISOString(),
-    skip_count: rhythm.defer_count ?? rhythm.skip_count ?? 0,
-  };
+  return rhythmToExecutionItem(rhythm);
 }
 
 async function getLocalTasks(userId) {
@@ -256,10 +218,9 @@ async function getLocalRhythmQueueItems(userId, now = new Date(), { includeFutur
 async function getRhythmQueueItems(userId, now = new Date(), { includeFuture = false } = {}) {
   try {
     const rhythms = await getRhythms(userId);
-    return rhythms
-      .filter((rhythm) => includeFuture || isRhythmDue(rhythm, now))
-      .map(createRhythmInstance)
-      .filter(Boolean);
+    return includeFuture
+      ? rhythms.map(createRhythmInstance).filter(Boolean)
+      : getDueRhythmExecutionItems(rhythms, now);
   } catch (error) {
     if (__DEV__) {
       console.warn('[tasks] rhythm queue merge failed:', error?.message ?? error);
@@ -290,7 +251,7 @@ function logExecutionQueueDebug({
   }
 
   const selected = finalQueue[0] ?? null;
-  const selectedTiming = selected?.type === 'rhythm_instance'
+  const selectedTiming = selected?.type === 'rhythm_instance' || selected?.type === 'rhythm'
     ? selected.timing ?? getRhythmTimingState(selected)
     : null;
   if (__DEV__) console.log('[home] execution queue:', {
@@ -311,7 +272,7 @@ function scoreTask(task, userProfile, session) {
   const easiness = 6 - difficulty;
   let score = importance * 0.6 + easiness * 0.4;
 
-  if (task.type === 'rhythm_instance') {
+  if (task.type === 'rhythm_instance' || task.type === 'rhythm') {
     const timing = task.timing ?? getRhythmTimingState(task);
     if (timing.state === 'future') {
       score -= 8;

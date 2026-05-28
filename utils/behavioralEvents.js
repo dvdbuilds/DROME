@@ -11,6 +11,7 @@ const SUPPORTED_EVENT_TYPES = new Set([
   'brain_dump_submitted',
   'rhythm_created',
   'rhythm_completed',
+  'rhythm_skipped',
   'flow_state_started',
   'flow_state_completed',
   'circle_joined',

@@ -11,6 +11,7 @@ import { trackEvent } from '@/utils/analytics';
 import { useAuth } from '@/utils/AuthContext';
 import { refreshBehavioralProfile } from '@/utils/behavioralProfile';
 import { getLocalBehavioralEvents } from '@/utils/behavioralEvents';
+import { prewarmBreakdownCache } from '@/utils/cachePrewarm';
 import { resetFirstUseTipsForDev } from '@/utils/firstUseTips';
 import {
   buildNearbyReminderOpportunity,
@@ -24,6 +25,22 @@ import { getLocalItems, LOCAL_COLLECTIONS, materializeLocalItem } from '@/utils/
 import { scheduleDevTestReminder } from '@/utils/notifications';
 import { refreshSmartReminders } from '@/utils/smartReminders';
 import { getPremiumStatus, getRevenueCatDebugInfo } from '@/utils/subscription';
+import { forceSyncNow, getSyncStatus, subscribeToSyncStatus } from '@/utils/syncStatus';
+
+function formatLastSync(value) {
+  if (!value) return 'Not synced yet';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return 'Not synced yet';
+  const diffMinutes = Math.max(0, Math.floor((Date.now() - date.getTime()) / 60000));
+  if (diffMinutes < 1) return 'Just now';
+  if (diffMinutes === 1) return '1 min ago';
+  if (diffMinutes < 60) return `${diffMinutes} min ago`;
+  const diffHours = Math.floor(diffMinutes / 60);
+  if (diffHours === 1) return '1 hour ago';
+  if (diffHours < 24) return `${diffHours} hours ago`;
+  const diffDays = Math.floor(diffHours / 24);
+  return diffDays === 1 ? '1 day ago' : `${diffDays} days ago`;
+}
 
 export default function ProfileScreen() {
   const router = useRouter();
@@ -44,6 +61,9 @@ export default function ProfileScreen() {
   const [locationSettings, setLocationSettings] = useState(null);
   const [locationStatus, setLocationStatus] = useState('');
   const [nearbyCandidateStatus, setNearbyCandidateStatus] = useState('');
+  const [syncStatus, setSyncStatus] = useState(null);
+  const [devSyncStatus, setDevSyncStatus] = useState('');
+  const [prewarmStatus, setPrewarmStatus] = useState('');
 
   useEffect(() => {
     let isMounted = true;
@@ -75,6 +95,20 @@ export default function ProfileScreen() {
     void loadLocationContext();
     return () => {
       isMounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let isMounted = true;
+    void getSyncStatus().then((status) => {
+      if (isMounted) setSyncStatus(status);
+    });
+    const unsubscribe = subscribeToSyncStatus((status) => {
+      if (isMounted) setSyncStatus(status);
+    });
+    return () => {
+      isMounted = false;
+      unsubscribe();
     };
   }, []);
 
@@ -158,6 +192,32 @@ export default function ProfileScreen() {
     setBehavioralEventStatus(`${events.length} local events`);
   }
 
+  async function syncNow() {
+    setDevSyncStatus('Syncing...');
+    const result = await forceSyncNow('manual');
+    if (result.status) {
+      setSyncStatus(result.status);
+    } else {
+      setSyncStatus(await getSyncStatus());
+    }
+
+    if (result.ok) {
+      setDevSyncStatus('Synced');
+    } else if (result.reason === 'offline') {
+      setDevSyncStatus('Offline');
+    } else if (result.reason === 'already_syncing') {
+      setDevSyncStatus('Already syncing');
+    } else {
+      setDevSyncStatus('Sync unavailable');
+    }
+  }
+
+  async function prewarmCacheNow() {
+    setPrewarmStatus('Prewarming...');
+    const result = await prewarmBreakdownCache({ force: true, source: 'dev' });
+    setPrewarmStatus(result.ok ? `Prewarmed ${result.count ?? 0}` : 'Prewarm unavailable');
+  }
+
   async function enableNearbyReminders() {
     Alert.alert(
       'Enable nearby reminders?',
@@ -228,6 +288,22 @@ export default function ProfileScreen() {
   }
 
   const isPremiumUser = premiumStatus?.isPremium === true;
+  const pendingSyncCount = syncStatus
+    ? Number(syncStatus.pendingTasks ?? 0) +
+      Number(syncStatus.pendingEvents ?? 0) +
+      Number(syncStatus.pendingCorrections ?? 0) +
+      Number(syncStatus.pendingCacheWrites ?? 0) +
+      Number(syncStatus.pendingFlowStates ?? 0) +
+      Number(syncStatus.pendingRhythms ?? 0)
+    : 0;
+  const lastSyncLabel = formatLastSync(syncStatus?.lastSyncAt);
+  const passiveSyncStatus = syncStatus?.lastError
+    ? 'Pending changes will sync automatically'
+    : pendingSyncCount > 0
+      ? 'Pending changes will sync automatically'
+      : syncStatus?.lastSyncAt
+        ? 'Synced recently'
+        : 'Waiting for automatic sync';
 
   return (
     <ScrollView
@@ -276,6 +352,16 @@ export default function ProfileScreen() {
           onPress={() => router.push('/insights')}>
           <Text style={[styles.secondaryButtonText, { color: colors.text }]}>View Insights</Text>
         </Pressable>
+      </View>
+
+      <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+        <Text style={[styles.cardLabel, { color: colors.textMuted }]}>Sync</Text>
+        <Text style={[styles.bodyText, { color: colors.textMuted }]}>
+          DROME saves changes on this device and syncs automatically when you are online.
+        </Text>
+        <Text style={[styles.debugMeta, { color: colors.textMuted, marginTop: 10 }]}>
+          {passiveSyncStatus}
+        </Text>
       </View>
 
       <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]}>
@@ -389,6 +475,20 @@ export default function ProfileScreen() {
                 </Pressable>
                 <Pressable
                   style={[styles.devButton, { borderColor: colors.border, backgroundColor: colors.background }]}
+                  onPress={syncNow}>
+                  <Text style={[styles.devButtonText, { color: colors.text }]}>
+                    {devSyncStatus || 'Force sync now'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.devButton, { borderColor: colors.border, backgroundColor: colors.background }]}
+                  onPress={prewarmCacheNow}>
+                  <Text style={[styles.devButtonText, { color: colors.text }]}>
+                    {prewarmStatus || 'Prewarm cache now'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.devButton, { borderColor: colors.border, backgroundColor: colors.background }]}
                   onPress={testNearbyCandidates}>
                   <Text style={[styles.devButtonText, { color: colors.text }]}>
                     {nearbyCandidateStatus || 'Test nearby candidates'}
@@ -405,6 +505,12 @@ export default function ProfileScreen() {
                   <Text style={[styles.devButtonText, { color: colors.text }]}>Test gym nearby reminder</Text>
                 </Pressable>
               </View>
+              <Text selectable style={[styles.debugMeta, { color: colors.textMuted }]}>
+                Last synced: {lastSyncLabel}
+              </Text>
+              <Text selectable style={[styles.debugMeta, { color: colors.textMuted }]}>
+                Pending changes: {pendingSyncCount}
+              </Text>
             </>
           ) : null}
         </View>

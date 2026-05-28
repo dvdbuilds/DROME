@@ -31,6 +31,7 @@ const RETRY_BASE_MS = 30 * 1000;
 let unsubscribeNetInfo = null;
 let listenersInitialized = false;
 let taskDefined = false;
+let lastReconnectSyncAt = 0;
 
 function createId() {
   if (typeof Crypto.randomUUID === 'function') {
@@ -1061,9 +1062,27 @@ export async function restoreCloudData(userId) {
 }
 
 async function runSync() {
-  await Promise.all([syncEventQueue(), syncCacheWriteQueue(), processSyncQueue()]);
-  await pruneSyncQueue();
-  await pruneQueues();
+  try {
+    const [events, cache, queue] = await Promise.all([syncEventQueue(), syncCacheWriteQueue(), processSyncQueue()]);
+    await pruneSyncQueue();
+    await pruneQueues();
+    const ok = events.ok !== false && cache.ok !== false && queue.ok !== false;
+    const syncStatus = await import('./syncStatus').catch(() => null);
+    if (ok) {
+      await syncStatus?.clearSyncError?.();
+      await syncStatus?.setLastSyncAt?.(new Date());
+    } else {
+      await syncStatus?.setSyncError?.('sync_failed');
+    }
+    return { ok, synced: Number(events.synced ?? 0) + Number(cache.synced ?? 0) + Number(queue.synced ?? 0) };
+  } catch (error) {
+    const syncStatus = await import('./syncStatus').catch(() => null);
+    await syncStatus?.setSyncError?.('sync_failed');
+    if (__DEV__) {
+      console.warn('[sync] runSync failed:', error?.message ?? error);
+    }
+    return { ok: false, synced: 0 };
+  }
 }
 
 function shouldSkipBackgroundRegistration() {
@@ -1119,13 +1138,16 @@ export function initSyncListeners() {
 
   listenersInitialized = true;
   unsubscribeNetInfo = NetInfo.addEventListener((state) => {
-    if (isOnlineState(state)) {
+    if (isOnlineState(state) && Date.now() - lastReconnectSyncAt > 60 * 1000) {
+      lastReconnectSyncAt = Date.now();
       void runSync();
     }
   });
 
-  void registerBackgroundSyncTask();
   void runSync();
+  void import('./cachePrewarm').then(({ prewarmBreakdownCache }) =>
+    prewarmBreakdownCache({ source: 'app_open' }),
+  ).catch(() => {});
 }
 
 export function cleanupSyncListeners() {

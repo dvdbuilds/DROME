@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
 
+import { analyzeTaskActionability, getActionabilityPrompt } from './actionability';
 import { trackEvent } from './analytics';
 import { trackBehavioralEvent } from './behavioralEvents';
 import { getNotificationPermissionStatus, scheduleLocalNotification } from './notifications';
@@ -8,6 +9,8 @@ import { getNotificationPermissionStatus, scheduleLocalNotification } from './no
 const LOCATION_CONTEXT_SETTINGS_KEY = 'drome_location_context_settings';
 const NEARBY_REMINDER_LAST_SENT_KEY = 'nearby_reminder_last_sent';
 const NEARBY_REMINDER_THROTTLE_MS = 2 * 60 * 60 * 1000;
+const NEARBY_ITEM_THROTTLE_MS = 6 * 60 * 60 * 1000;
+const NEARBY_PLACE_THROTTLE_MS = 45 * 60 * 1000;
 
 export const LOCATION_CONTEXT_CATEGORIES = [
   'groceries',
@@ -16,6 +19,7 @@ export const LOCATION_CONTEXT_CATEGORIES = [
   'library',
   'bank',
   'campus',
+  'auto',
   'errands',
 ];
 
@@ -26,6 +30,7 @@ const DEFAULT_CATEGORIES = {
   library: false,
   bank: false,
   campus: false,
+  auto: true,
   errands: true,
 };
 
@@ -56,7 +61,7 @@ function normalizePermissionStatus(status) {
 const CATEGORY_PATTERNS = [
   {
     category: 'groceries',
-    pattern: /\b(grocery|groceries|supermarket|foodstuff|market|buy food)\b/i,
+    pattern: /\b(grocery|groceries|supermarket|foodstuff|food shopping|market|buy food)\b/i,
   },
   {
     category: 'pharmacy',
@@ -72,15 +77,54 @@ const CATEGORY_PATTERNS = [
   },
   {
     category: 'bank',
-    pattern: /\b(bank|atm|deposit|withdraw)\b/i,
+    pattern: /\b(bank|atm|cash|deposit|withdraw)\b/i,
   },
   {
     category: 'campus',
     pattern: /\b(class|lecture|assignment|school|campus)\b/i,
   },
   {
+    category: 'auto',
+    pattern: /\b(fuel|gas station|petrol|mechanic|car wash|fix (?:the )?car|service (?:the )?car)\b/i,
+  },
+  {
     category: 'errands',
     pattern: /\b(buy|pick up|pickup|collect|drop off|repair)\b/i,
+  },
+];
+
+const OPPORTUNITY_ALIASES = [
+  {
+    category: 'groceries',
+    pattern: /\b(grocery|groceries|supermarket|market|food|food shopping|store)\b/i,
+  },
+  {
+    category: 'pharmacy',
+    pattern: /\b(pharmacy|chemist|medicine|drugstore|prescription)\b/i,
+  },
+  {
+    category: 'gym',
+    pattern: /\b(gym|fitness|workout|exercise)\b/i,
+  },
+  {
+    category: 'library',
+    pattern: /\b(library|study room|reading room)\b/i,
+  },
+  {
+    category: 'campus',
+    pattern: /\b(school|campus|university|college|class|lecture)\b/i,
+  },
+  {
+    category: 'bank',
+    pattern: /\b(bank|atm|cash)\b/i,
+  },
+  {
+    category: 'auto',
+    pattern: /\b(gas|fuel|petrol|mechanic|auto|car wash|service station)\b/i,
+  },
+  {
+    category: 'errands',
+    pattern: /\b(post office|repair|pickup|pick up|drop off|shop|store|errand)\b/i,
   },
 ];
 
@@ -107,6 +151,12 @@ function getTaskId(task = {}) {
   return task.id ?? task.remote_id ?? task.local_id ?? task.data?.id ?? task.data?.local_id ?? null;
 }
 
+function safeTaskTitle(task = {}) {
+  const title = getTaskText(task).replace(/\s+/g, ' ').trim();
+  if (!title) return 'this next action';
+  return title.length > 72 ? `${title.slice(0, 69).trim()}...` : title;
+}
+
 function isInactiveTask(task = {}) {
   const status = String(task.status ?? task.data?.status ?? '').trim().toLowerCase();
   return (
@@ -118,6 +168,77 @@ function isInactiveTask(task = {}) {
 function normalizeCategory(category) {
   const normalized = String(category ?? '').trim().toLowerCase();
   return LOCATION_CONTEXT_CATEGORIES.includes(normalized) ? normalized : null;
+}
+
+function normalizeOpportunityCategory({ category, placeName, placeType } = {}) {
+  const direct = normalizeCategory(category);
+  if (direct) return direct;
+
+  const text = [category, placeName, placeType]
+    .filter(Boolean)
+    .join(' ')
+    .replace(/[_-]+/g, ' ')
+    .trim();
+  if (!text) return null;
+
+  return OPPORTUNITY_ALIASES.find(({ pattern }) => pattern.test(text))?.category ?? null;
+}
+
+function getTaskActionability(task = {}) {
+  if (task.is_actionable === false || task.data?.is_actionable === false) {
+    const reason = task.non_actionable_reason ?? task.data?.non_actionable_reason ?? 'too_vague';
+    return {
+      isActionable: false,
+      reason,
+      prompt: getActionabilityPrompt(reason),
+    };
+  }
+  return analyzeTaskActionability(getTaskText(task));
+}
+
+function hasClearLocalStep(task = {}) {
+  if (Array.isArray(task.micro_steps ?? task.data?.micro_steps) && (task.micro_steps ?? task.data?.micro_steps).length > 0) {
+    return true;
+  }
+  if (Number(task.estimated_minutes ?? task.data?.estimated_minutes) > 0) {
+    return true;
+  }
+  return /\b(buy|pick up|pickup|collect|drop off|go to|visit|call|bring|return|repair|deposit|withdraw|study|read|workout|train)\b/i.test(
+    getTaskText(task),
+  );
+}
+
+function scoreNearbyCandidate(task = {}, category) {
+  const actionability = getTaskActionability(task);
+  let score = taskTimingScore(task);
+  const reasons = [];
+
+  if (actionability.isActionable) {
+    score += 8;
+    reasons.push('actionable');
+  } else {
+    score -= 3;
+    reasons.push('needs_next_step');
+  }
+
+  if (hasClearLocalStep(task)) {
+    score += 4;
+    reasons.push('clear_step');
+  }
+
+  const explicitCategory = normalizeCategory(task.category ?? task.data?.category);
+  if (explicitCategory === category) {
+    score += 3;
+    reasons.push('category_match');
+  }
+
+  const skipCount = Math.max(0, Number(task.skip_count ?? task.data?.skip_count ?? 0) || 0);
+  if (skipCount > 0) {
+    score -= Math.min(4, skipCount);
+    reasons.push('recently_deferred');
+  }
+
+  return { score, reasons, actionability };
 }
 
 function taskTimingScore(task = {}) {
@@ -156,9 +277,37 @@ async function isNearbyReminderThrottled(category) {
   return Number.isFinite(lastSentAt) && Date.now() - lastSentAt < NEARBY_REMINDER_THROTTLE_MS;
 }
 
-async function markNearbyReminderSent(category) {
+function throttleKey(prefix, value) {
+  const safe = String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9:_-]+/g, '_')
+    .slice(0, 80);
+  return safe ? `${prefix}:${safe}` : null;
+}
+
+async function getNearbyThrottleEntry(key) {
+  if (!key) return null;
+  const throttleState = await getNearbyThrottleState();
+  const value = throttleState[key];
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+async function isNearbyKeyThrottled(key, windowMs) {
+  const entry = await getNearbyThrottleEntry(key);
+  if (!entry) return false;
+  return Date.now() - entry.getTime() < windowMs;
+}
+
+async function markNearbyReminderSent(category, details = {}) {
   const throttleState = await getNearbyThrottleState();
   throttleState[category] = new Date().toISOString();
+  const itemKey = throttleKey('task', details.taskId);
+  const placeKey = throttleKey('place', details.placeKey);
+  if (itemKey) throttleState[itemKey] = new Date().toISOString();
+  if (placeKey) throttleState[placeKey] = new Date().toISOString();
   await setNearbyThrottleState(throttleState);
 }
 
@@ -288,10 +437,11 @@ export async function getCurrentForegroundLocation() {
 export function buildNearbyReminderOpportunity({
   category,
   placeName = null,
+  placeType = null,
   distanceMeters = null,
   source = 'manual_test',
 } = {}) {
-  const normalizedCategory = normalizeCategory(category);
+  const normalizedCategory = normalizeOpportunityCategory({ category, placeName, placeType });
   if (!normalizedCategory) {
     return null;
   }
@@ -300,6 +450,7 @@ export function buildNearbyReminderOpportunity({
   return {
     category: normalizedCategory,
     placeName: placeName ? String(placeName).trim().slice(0, 80) : null,
+    placeType: placeType ? String(placeType).trim().slice(0, 80) : null,
     distanceMeters: Number.isFinite(distance) && distance >= 0 ? distance : null,
     source: source === 'future_places_provider' ? 'future_places_provider' : 'manual_test',
   };
@@ -307,9 +458,9 @@ export function buildNearbyReminderOpportunity({
 
 export function inferLocationCategoryFromTask(task = {}) {
   const text = getTaskText(task);
-  if (!text) {
-    return null;
-  }
+  const explicit = normalizeCategory(task.category ?? task.data?.category);
+  if (explicit) return explicit;
+  if (!text) return null;
 
   const match = CATEGORY_PATTERNS.find(({ pattern }) => pattern.test(text));
   return match?.category ?? null;
@@ -332,11 +483,15 @@ export async function getNearbyReminderCandidates(tasks = []) {
       if (!taskId || !category || enabledCategories[category] !== true) {
         return null;
       }
+      const scoring = scoreNearbyCandidate(task, category);
 
       return {
         taskId,
         category,
         confidence: 'rule',
+        isActionable: scoring.actionability.isActionable,
+        reason: scoring.actionability.reason ?? null,
+        score: scoring.score,
       };
     })
     .filter(Boolean);
@@ -359,13 +514,18 @@ export async function chooseBestNearbyReminderCandidate({ tasks = [], opportunit
     return null;
   }
 
-  const sorted = [...matchingCandidates].sort((a, b) => {
-    const taskA = tasks.find((task) => getTaskId(task) === a.taskId) ?? {};
-    const taskB = tasks.find((task) => getTaskId(task) === b.taskId) ?? {};
-    return taskTimingScore(taskB) - taskTimingScore(taskA);
-  });
+  const sorted = [...matchingCandidates].sort((a, b) => b.score - a.score);
 
-  return sorted[0] ?? null;
+  const selected = sorted[0] ?? null;
+  if (!selected) return null;
+  const task = tasks.find((item) => getTaskId(item) === selected.taskId) ?? null;
+  const scoring = task ? scoreNearbyCandidate(task, selected.category) : null;
+  return {
+    ...selected,
+    task,
+    actionability: scoring?.actionability ?? null,
+    reasons: scoring?.reasons ?? [],
+  };
 }
 
 export async function sendNearbyReminderForCandidate({ candidate, opportunity } = {}) {
@@ -382,19 +542,51 @@ export async function sendNearbyReminderForCandidate({ candidate, opportunity } 
     trackEvent('nearby_reminder_throttled', {
       category,
       source: opportunity.source ?? 'manual_test',
-      result: 'throttled',
+      result: 'category_throttled',
     });
     return result('throttled');
   }
 
-  const title = opportunity.placeName ? `You're near ${opportunity.placeName}` : 'Nearby reminder';
+  const itemKey = throttleKey('task', candidate.taskId);
+  if (await isNearbyKeyThrottled(itemKey, NEARBY_ITEM_THROTTLE_MS)) {
+    trackEvent('nearby_reminder_throttled', {
+      category,
+      source: opportunity.source ?? 'manual_test',
+      result: 'task_throttled',
+    });
+    return result('throttled');
+  }
+
+  const placeKey = throttleKey('place', `${category}:${opportunity.placeName ?? opportunity.placeType ?? 'nearby'}`);
+  if (await isNearbyKeyThrottled(placeKey, NEARBY_PLACE_THROTTLE_MS)) {
+    trackEvent('nearby_reminder_throttled', {
+      category,
+      source: opportunity.source ?? 'manual_test',
+      result: 'place_throttled',
+    });
+    return result('throttled');
+  }
+
+  const taskTitle = safeTaskTitle(candidate.task);
+  const actionability = candidate.actionability ?? getTaskActionability(candidate.task ?? {});
+  const title = actionability.isActionable
+    ? opportunity.placeName
+      ? `You're near a good place for: ${taskTitle}`
+      : `Nearby opportunity: ${taskTitle}`
+    : 'Make this easier to act on';
+  const body = actionability.isActionable
+    ? opportunity.placeName
+      ? `This might be easier to do near ${opportunity.placeName}.`
+      : 'Good moment for this errand.'
+    : actionability.prompt ?? 'Open DROME and choose one small next action.';
   const sendResult = await scheduleLocalNotification({
     title,
-    body: 'Good time to handle this?',
+    body,
     trigger: null,
     data: {
       type: 'nearby_reminder',
       category,
+      task_id: candidate.taskId,
       route: '/(app)',
     },
   });
@@ -405,11 +597,15 @@ export async function sendNearbyReminderForCandidate({ candidate, opportunity } 
       : sendResult;
   }
 
-  await markNearbyReminderSent(category);
+  await markNearbyReminderSent(category, {
+    taskId: candidate.taskId,
+    placeKey: `${category}:${opportunity.placeName ?? opportunity.placeType ?? 'nearby'}`,
+  });
   trackEvent('nearby_reminder_sent', {
     category,
     source: opportunity.source ?? 'manual_test',
     result: 'sent',
+    actionability: actionability.isActionable ? 'actionable' : 'needs_next_step',
   });
   void trackBehavioralEvent('nearby_reminder_sent', {
     source: opportunity.source ?? 'manual_test',

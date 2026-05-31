@@ -95,6 +95,14 @@ const TYPE = {
   medium: Platform.select({ ios: 'System', android: 'sans-serif-medium', default: 'Arial' }),
 };
 
+function getGreeting() {
+  const hour = new Date().getHours();
+  if (hour < 12) return 'Good morning.';
+  if (hour < 17) return 'Good afternoon.';
+  if (hour < 21) return 'Good evening.';
+  return 'Good night.';
+}
+
 function parseDifficulty(difficulty) {
   const parsed = Number.parseInt(String(difficulty ?? 3), 10);
   if (Number.isNaN(parsed)) {
@@ -173,14 +181,41 @@ function sameTaskIdentity(a, b) {
 
 function getTaskCategory(task) {
   if (task?.type === 'rhythm_instance' || task?.type === 'rhythm') {
-    return 'DUE RHYTHM';
+    return 'Due rhythm';
   }
 
-  return "TODAY'S TASK";
+  return 'Next best action';
 }
 
 function isRhythmExecutionItem(item) {
   return item?.type === 'rhythm' || item?.type === 'rhythm_instance' || item?.source === 'rhythm';
+}
+
+function getMomentumSupportText(momentum) {
+  if (momentum <= 29) return 'Start small. One clear move is enough.';
+  if (momentum <= 59) return 'You have a steady window. Keep it simple.';
+  return 'You are locked in. Stay with the next action.';
+}
+
+function getSelectionSupportText(item, durationSignal) {
+  if (!item) return null;
+  if (isRhythmExecutionItem(item)) {
+    const urgency = String(item.rhythm_urgency ?? '').toLowerCase();
+    if (urgency === 'critical' || urgency === 'high') {
+      return 'This rhythm is ready for your window.';
+    }
+    return 'A due rhythm is a good next move.';
+  }
+  return durationSignal?.reason || 'DROME picked this because it fits the moment.';
+}
+
+function getPrimaryActionLabel(item) {
+  return isRhythmExecutionItem(item) ? 'Complete rhythm' : 'Mark done';
+}
+
+function getQueuePreviewTitle(count) {
+  if (count <= 1) return 'Only this for now';
+  return 'Other possible moves';
 }
 
 function dedupeExecutionItems(items = []) {
@@ -299,6 +334,8 @@ export default function HomeScreen() {
     : null;
   const momentumValue = executionMomentumState?.momentum ?? sessionState?.momentum ?? 20;
   const momentumLabel = getMomentumLabel(momentumValue);
+  const momentumSupportText = getMomentumSupportText(momentumValue);
+  const selectionSupportText = getSelectionSupportText(currentTask, durationSignal);
   const selectedTaskScore = currentTask
     ? Math.round(scoreTaskForExecution(currentTask, executionContext).score)
     : null;
@@ -1062,12 +1099,12 @@ export default function HomeScreen() {
         },
         greetingBlock: {
           paddingHorizontal: 20,
-          marginBottom: 18,
+          marginBottom: 16,
         },
         greeting: {
           fontFamily: TYPE.sans,
-          fontSize: 25,
-          lineHeight: 31,
+          fontSize: 27,
+          lineHeight: 33,
           fontWeight: '400',
           color: UI.text,
           marginBottom: 6,
@@ -1123,7 +1160,14 @@ export default function HomeScreen() {
         },
         section: {
           paddingHorizontal: 20,
-          marginBottom: 10,
+          marginBottom: 12,
+        },
+        windowCard: {
+          padding: 14,
+          borderRadius: 16,
+          backgroundColor: 'rgba(255, 255, 255, 0.035)',
+          borderWidth: 1,
+          borderColor: 'rgba(255, 255, 255, 0.075)',
         },
         momentumLabel: {
           fontFamily: TYPE.medium,
@@ -1142,7 +1186,7 @@ export default function HomeScreen() {
           flexDirection: 'row',
           alignItems: 'center',
           gap: 12,
-          marginBottom: 8,
+          marginBottom: 10,
         },
         momentumTrack: {
           flex: 1,
@@ -1170,6 +1214,12 @@ export default function HomeScreen() {
           fontWeight: '600',
           color: UI.blue2,
         },
+        windowCopy: {
+          fontFamily: TYPE.sans,
+          fontSize: 11,
+          lineHeight: 16,
+          color: 'rgba(244, 247, 255, 0.56)',
+        },
         executionDebugText: {
           fontFamily: TYPE.sans,
           fontSize: 10,
@@ -1193,12 +1243,12 @@ export default function HomeScreen() {
           paddingTop: 0,
         },
         card: {
-          minHeight: 174,
+          minHeight: 224,
           backgroundColor: UI.panel,
-          borderRadius: 18,
+          borderRadius: 22,
           borderWidth: 1,
-          borderColor: UI.border,
-          padding: 16,
+          borderColor: 'rgba(134, 183, 255, 0.16)',
+          padding: 18,
           marginBottom: 18,
           overflow: 'hidden',
           shadowColor: '#000000',
@@ -1206,11 +1256,40 @@ export default function HomeScreen() {
           shadowRadius: 24,
           shadowOffset: { width: 0, height: 16 },
         },
+        stateCard: {
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 10,
+          paddingVertical: 34,
+        },
+        stateTitle: {
+          fontFamily: TYPE.medium,
+          fontSize: 14,
+          fontWeight: '600',
+          color: UI.text,
+          marginTop: 4,
+        },
+        stateCopy: {
+          fontFamily: TYPE.sans,
+          fontSize: 11,
+          lineHeight: 16,
+          color: UI.muted,
+          textAlign: 'center',
+        },
+        selectionKicker: {
+          fontFamily: TYPE.medium,
+          fontSize: 10,
+          fontWeight: '600',
+          letterSpacing: 1.1,
+          textTransform: 'uppercase',
+          color: UI.blue2,
+          marginBottom: 10,
+        },
         categoryRow: {
           flexDirection: 'row',
           alignItems: 'center',
           gap: 6,
-          marginBottom: 13,
+          marginBottom: 14,
         },
         categoryDot: {
           width: 6,
@@ -1220,19 +1299,19 @@ export default function HomeScreen() {
         },
         categoryText: {
           fontFamily: TYPE.sans,
-          fontSize: 8,
+          fontSize: 9,
           fontWeight: '500',
-          letterSpacing: 0.7,
-          color: 'rgba(244, 247, 255, 0.43)',
+          letterSpacing: 0.2,
+          color: 'rgba(244, 247, 255, 0.48)',
         },
         taskTitle: {
           fontFamily: TYPE.sans,
-          fontSize: 24,
-          lineHeight: 28,
+          fontSize: 30,
+          lineHeight: 36,
           fontWeight: '400',
           color: UI.text,
-          marginBottom: 10,
-          maxWidth: '68%',
+          marginBottom: 14,
+          maxWidth: '100%',
         },
         metaRow: {
           flexDirection: 'row',
@@ -1261,12 +1340,19 @@ export default function HomeScreen() {
         chipUrgentText: {
           color: UI.blue2,
         },
+        rhythmChip: {
+          backgroundColor: 'rgba(86, 209, 174, 0.08)',
+          borderColor: 'rgba(86, 209, 174, 0.20)',
+        },
+        rhythmChipText: {
+          color: 'rgba(171, 245, 224, 0.82)',
+        },
         smartReasonText: {
-          marginTop: 10,
+          marginTop: 14,
           fontFamily: TYPE.sans,
-          fontSize: 11,
-          lineHeight: 15,
-          color: 'rgba(134, 183, 255, 0.68)',
+          fontSize: 12,
+          lineHeight: 18,
+          color: 'rgba(244, 247, 255, 0.58)',
         },
         breakdownPanel: {
           marginTop: 16,
@@ -1371,9 +1457,9 @@ export default function HomeScreen() {
           textAlign: 'center',
         },
         doneButton: {
-          flex: 1,
-          height: 44,
-          borderRadius: 10,
+          flex: 1.25,
+          height: 52,
+          borderRadius: 14,
           backgroundColor: UI.blue,
           alignItems: 'center',
           justifyContent: 'center',
@@ -1391,14 +1477,14 @@ export default function HomeScreen() {
         },
         doneButtonText: {
           fontFamily: TYPE.sans,
-          fontSize: 12,
-          fontWeight: '500',
+          fontSize: 13,
+          fontWeight: '600',
           color: '#FFFFFF',
         },
         actionRow: {
           flexDirection: 'row',
           gap: 12,
-          marginTop: 14,
+          marginTop: 20,
         },
         secondaryRow: {
           flexDirection: 'column',
@@ -1411,8 +1497,8 @@ export default function HomeScreen() {
         secondaryButton: {
           width: '100%',
           paddingVertical: 8,
-          minHeight: 44,
-          borderRadius: 10,
+          minHeight: 40,
+          borderRadius: 12,
           alignItems: 'center',
           justifyContent: 'center',
           backgroundColor: 'rgba(255, 255, 255, 0.04)',
@@ -1458,6 +1544,7 @@ export default function HomeScreen() {
           gap: 8,
           minHeight: 28,
           paddingRight: 8,
+          flex: 1,
         },
         queueDropdownCount: {
           minWidth: 21,
@@ -1478,6 +1565,13 @@ export default function HomeScreen() {
           color: UI.blue2,
           textAlign: 'center',
           includeFontPadding: false,
+        },
+        queueDropdownText: {
+          flex: 1,
+          fontFamily: TYPE.sans,
+          fontSize: 11,
+          lineHeight: 15,
+          color: 'rgba(244, 247, 255, 0.52)',
         },
         queueEditButton: {
           width: 28,
@@ -1759,28 +1853,31 @@ export default function HomeScreen() {
         </Animated.View>
 
         <Animated.View entering={FadeInUp.duration(400).delay(40)} style={stylesThemed.greetingBlock}>
-          <Text style={stylesThemed.greeting}>Good evening.</Text>
-          <Text style={stylesThemed.greetingSub}>{"Let's get one important thing done."}</Text>
+          <Text style={stylesThemed.greeting}>{getGreeting()}</Text>
+          <Text style={stylesThemed.greetingSub}>DROME has the next move ready.</Text>
         </Animated.View>
 
         <Animated.View entering={FadeInUp.duration(400).delay(90)} style={stylesThemed.section}>
-          <View style={stylesThemed.momentumHeader}>
-            <Text style={stylesThemed.momentumLabel}>Momentum</Text>
-            <Text style={stylesThemed.momentumStateText}>{momentumLabel}</Text>
-          </View>
-          <View style={stylesThemed.momentumRow}>
-            <View style={stylesThemed.momentumTrack}>
-              <View
-                style={[
-                  stylesThemed.momentumFill,
-                  { width: `${Math.max(4, Math.min(100, momentumValue))}%` },
-                ]}
-              />
+          <View style={stylesThemed.windowCard}>
+            <View style={stylesThemed.momentumHeader}>
+              <Text style={stylesThemed.momentumLabel}>Work window</Text>
+              <Text style={stylesThemed.momentumStateText}>{momentumLabel}</Text>
             </View>
+            <View style={stylesThemed.momentumRow}>
+              <View style={stylesThemed.momentumTrack}>
+                <View
+                  style={[
+                    stylesThemed.momentumFill,
+                    { width: `${Math.max(4, Math.min(100, momentumValue))}%` },
+                  ]}
+                />
+              </View>
+            </View>
+            <Text style={stylesThemed.windowCopy}>{momentumSupportText}</Text>
           </View>
           {__DEV__ && currentTask ? (
             <Text style={stylesThemed.executionDebugText}>
-              Level {normalizeDifficultyLevel(currentTask)} · score {selectedTaskScore}
+              Level {normalizeDifficultyLevel(currentTask)} | score {selectedTaskScore}
             </Text>
           ) : null}
         </Animated.View>
@@ -1789,13 +1886,16 @@ export default function HomeScreen() {
 
         <Animated.View entering={FadeInUp.duration(400).delay(180)} style={stylesThemed.lowerBlock}>
         {isLoading ? (
-          <View style={stylesThemed.card}>
+          <View style={[stylesThemed.card, stylesThemed.stateCard]}>
             <ActivityIndicator color={UI.blue} />
+            <Text style={stylesThemed.stateTitle}>Finding your next action...</Text>
+            <Text style={stylesThemed.stateCopy}>DROME is checking what fits this window.</Text>
           </View>
         ) : (
           <Animated.View style={[stylesThemed.card, currentTask && cardAnimatedStyle]}>
             {currentTask ? (
               <>
+                <Text style={stylesThemed.selectionKicker}>DROME selected</Text>
                 <View style={stylesThemed.categoryRow}>
                   <View style={stylesThemed.categoryDot} />
                   <Text style={stylesThemed.categoryText}>
@@ -1819,6 +1919,13 @@ export default function HomeScreen() {
                       <Text style={stylesThemed.chipText}>{getTimingLabel(currentTask)}</Text>
                     </View>
                   ) : null}
+                  {isRhythmExecutionItem(currentTask) && currentTask.rhythm_urgency ? (
+                    <View style={[stylesThemed.chip, stylesThemed.rhythmChip]}>
+                      <Text style={[stylesThemed.chipText, stylesThemed.rhythmChipText]}>
+                        {currentTask.rhythm_urgency.charAt(0).toUpperCase() + currentTask.rhythm_urgency.slice(1)}
+                      </Text>
+                    </View>
+                  ) : null}
                   <DifficultyDots
                     level={taskDifficulty}
                     color={UI.blue2}
@@ -1827,8 +1934,8 @@ export default function HomeScreen() {
                 </View>
                 {smartSelection?.taskId === currentTask.id && smartSelection?.reason ? (
                   <Text style={stylesThemed.smartReasonText}>{smartSelection.reason}</Text>
-                ) : durationSignal?.reason ? (
-                  <Text style={stylesThemed.smartReasonText}>{durationSignal.reason}</Text>
+                ) : selectionSupportText ? (
+                  <Text style={stylesThemed.smartReasonText}>{selectionSupportText}</Text>
                 ) : null}
 
                 {isBreakdownOpen ? (
@@ -1899,9 +2006,9 @@ export default function HomeScreen() {
             ) : (
               <>
                 <Text style={stylesThemed.emptyText}>
-                  {"Nothing here yet. What's one thing on your mind right now?"}
+                  Your window is clear.
                 </Text>
-                <Text style={stylesThemed.emptySub}>{"Add a task or brain dump when you're ready."}</Text>
+                <Text style={stylesThemed.emptySub}>Add one clear action or dump what is on your mind.</Text>
                 <View style={stylesThemed.emptyActions}>
                   <Pressable
                     style={stylesThemed.emptyPrimary}
@@ -1928,7 +2035,7 @@ export default function HomeScreen() {
                 disabled={isAnimating || !currentTask}>
                 <View style={stylesThemed.doneButtonInner}>
                   <Feather name="check" size={13} color="#FFFFFF" />
-                  <Text style={stylesThemed.doneButtonText}>Done</Text>
+                  <Text style={stylesThemed.doneButtonText}>{getPrimaryActionLabel(currentTask)}</Text>
                 </View>
               </Pressable>
 
@@ -2043,6 +2150,9 @@ export default function HomeScreen() {
                 <View style={stylesThemed.queueDropdownCount}>
                   <Text style={stylesThemed.queueDropdownCountText}>{queue.length}</Text>
                 </View>
+                <Text style={stylesThemed.queueDropdownText}>
+                  {queue.length > 1 ? 'A few options are ready' : 'One action ready'}
+                </Text>
                 <Feather
                   name={isQueueOpen ? 'chevron-up' : 'chevron-down'}
                   size={15}
@@ -2060,7 +2170,7 @@ export default function HomeScreen() {
 
             {isQueueOpen ? (
               <View style={stylesThemed.previewCard}>
-                <Text style={stylesThemed.previewSectionTitle}>Next Tasks</Text>
+                <Text style={stylesThemed.previewSectionTitle}>{getQueuePreviewTitle(queue.length)}</Text>
 
                 {previewTasks.length > 0 ? (
                   previewTasks.map((task, index) => {

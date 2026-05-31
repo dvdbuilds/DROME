@@ -30,6 +30,7 @@
       "permissions": [
         "android.permission.RECEIVE_BOOT_COMPLETED",
         "android.permission.WAKE_LOCK",
+        "android.permission.READ_CALENDAR",
         "android.permission.RECORD_AUDIO",
         "android.permission.MODIFY_AUDIO_SETTINGS"
       ]
@@ -54,6 +55,12 @@
         }
       ],
       "expo-notifications",
+      [
+        "expo-calendar",
+        {
+          "calendarPermission": "Allow DROME to read upcoming calendar items you choose to import for review."
+        }
+      ],
       [
         "expo-location",
         {

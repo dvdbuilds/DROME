@@ -369,6 +369,21 @@ export default function ProfileScreen() {
       </View>
 
       <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+        <Text style={[styles.cardLabel, { color: colors.textMuted }]}>Calendar import</Text>
+        <Text style={[styles.bodyText, { color: colors.textMuted }]}>
+          Turn upcoming calendar items into tasks, rhythms, or reminders after you review them.
+        </Text>
+        <Text style={[styles.bodyText, { color: colors.textMuted, marginTop: 8 }]}>
+          Review before DROME saves anything. Event details stay on your device.
+        </Text>
+        <Pressable
+          style={[styles.secondaryButton, { borderColor: colors.border, backgroundColor: colors.background }]}
+          onPress={() => router.push('/calendar-import')}>
+          <Text style={[styles.secondaryButtonText, { color: colors.text }]}>Import from calendar</Text>
+        </Pressable>
+      </View>
+
+      <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]}>
         <Text style={[styles.cardLabel, { color: colors.textMuted }]}>Nearby reminders</Text>
         <Text style={[styles.bodyText, { color: colors.textMuted }]}>
           Let DROME nudge you when a task becomes easier to do nearby.

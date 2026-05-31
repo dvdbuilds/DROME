@@ -15,6 +15,13 @@ const SESSION_COUNT_KEY = 'app_session_count';
 const LAST_NUDGE_KEY = 'last_push_nudge_at';
 const DAILY_CHECK_TASK = 'drome-daily-notification-check';
 export const REMINDER_CHANNEL_ID = 'drome-reminders';
+export const REMINDER_ACTION_CHANNEL_ID = 'drome-reminder-actions';
+export const DROME_REMINDER_ACTION_CATEGORY_ID = 'drome-reminder-actions';
+export const DROME_NOTIFICATION_ACTIONS = {
+  start: 'DROME_REMINDER_START',
+  later: 'DROME_REMINDER_LATER',
+  open: 'DROME_REMINDER_OPEN',
+};
 const REMINDER_PREFS_KEY = 'drome_reminder_preferences';
 const SCHEDULED_REMINDERS_KEY = 'drome_scheduled_reminders';
 const PREFERRED_WORK_TIME_KEY = 'preferred_work_time';
@@ -26,6 +33,7 @@ let dailyCheckTaskDefined = false;
 let dailyCheckRegistered = false;
 let didTrackNotificationSession = false;
 let reminderChannelReady = false;
+let reminderActionCategoryReady = false;
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -34,6 +42,7 @@ Notifications.setNotificationHandler({
     shouldSetBadge: false,
     shouldShowBanner: true,
     shouldShowList: true,
+    priority: Notifications.AndroidNotificationPriority.HIGH,
   }),
 });
 
@@ -269,14 +278,14 @@ function notificationTypeFromKey(key) {
   return 'drome_reminder';
 }
 
-function normalizeTrigger(trigger) {
+function normalizeTrigger(trigger, channelId = REMINDER_CHANNEL_ID) {
   if (!trigger) {
     return null;
   }
 
   const withChannel = (value) =>
     Platform.OS === 'android' && value && typeof value === 'object'
-      ? { ...value, channelId: value.channelId ?? REMINDER_CHANNEL_ID }
+      ? { ...value, channelId: value.channelId ?? channelId }
       : value;
 
   const triggerTypes = Notifications.SchedulableTriggerInputTypes ?? {};
@@ -376,6 +385,43 @@ function safeNotificationData(data = {}) {
   );
 }
 
+function shouldUseReminderActions(data = {}) {
+  return ['task_reminder', 'rhythm_reminder', 'nearby_reminder', 'dev_test_reminder'].includes(String(data?.type ?? ''));
+}
+
+async function ensureReminderActionCategory() {
+  if (reminderActionCategoryReady || Platform.OS === 'web') {
+    return { ok: true, skipped: Platform.OS === 'web' };
+  }
+
+  try {
+    await Notifications.setNotificationCategoryAsync(DROME_REMINDER_ACTION_CATEGORY_ID, [
+      {
+        identifier: DROME_NOTIFICATION_ACTIONS.start,
+        buttonTitle: 'Start',
+        options: { opensAppToForeground: true },
+      },
+      {
+        identifier: DROME_NOTIFICATION_ACTIONS.later,
+        buttonTitle: 'Later',
+        options: { opensAppToForeground: false },
+      },
+      {
+        identifier: DROME_NOTIFICATION_ACTIONS.open,
+        buttonTitle: 'Open DROME',
+        options: { opensAppToForeground: true },
+      },
+    ]);
+    reminderActionCategoryReady = true;
+    return { ok: true };
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[notifications] action category skipped:', error?.message ?? error);
+    }
+    return reasonResult('action_category_error');
+  }
+}
+
 export async function requestNotificationPermission() {
   try {
     trackEvent('notification_permission_requested');
@@ -433,6 +479,8 @@ export async function getNotificationPermissionStatus() {
 }
 
 export async function ensureReminderNotificationChannel() {
+  await ensureReminderActionCategory().catch(() => null);
+
   if (Platform.OS !== 'android') {
     return { ok: true, skipped: true };
   }
@@ -445,6 +493,13 @@ export async function ensureReminderNotificationChannel() {
     await Notifications.setNotificationChannelAsync(REMINDER_CHANNEL_ID, {
       name: 'DROME Reminders',
       importance: Notifications.AndroidImportance.DEFAULT,
+      sound: 'default',
+      vibrationPattern: [0, 250, 250, 250],
+      lightColor: '#F7F5F2',
+    });
+    await Notifications.setNotificationChannelAsync(REMINDER_ACTION_CHANNEL_ID, {
+      name: 'DROME Reminder Actions',
+      importance: Notifications.AndroidImportance.HIGH,
       sound: 'default',
       vibrationPattern: [0, 250, 250, 250],
       lightColor: '#F7F5F2',
@@ -533,25 +588,42 @@ export async function scheduleLocalNotification({ title, body, trigger, data = {
     return reasonResult('permission_denied');
   }
 
-  const normalizedTrigger = normalizeTrigger(trigger);
-  if (trigger && !normalizedTrigger) {
-    return reasonResult('invalid_trigger');
-  }
-
-  const channel = await ensureReminderNotificationChannel();
-  if (!channel.ok) {
-    return channel;
-  }
-
   try {
+    const useActions = shouldUseReminderActions(data);
+    if (useActions) {
+      const category = await ensureReminderActionCategory();
+      if (!category.ok && __DEV__) {
+        console.warn('[notifications] action category unavailable for reminder');
+      }
+    }
+
+    const channel = await ensureReminderNotificationChannel();
+    if (!channel.ok) {
+      return channel;
+    }
+
+    const channelId = useActions ? REMINDER_ACTION_CHANNEL_ID : REMINDER_CHANNEL_ID;
+    const normalizedTrigger =
+      !trigger && useActions && Platform.OS === 'android'
+        ? normalizeTrigger({ seconds: 1 }, channelId)
+        : normalizeTrigger(trigger, channelId);
+    if (trigger && !normalizedTrigger) {
+      return reasonResult('invalid_trigger');
+    }
+
+    const categoryIdentifier = useActions ? DROME_REMINDER_ACTION_CATEGORY_ID : undefined;
     const id = await Notifications.scheduleNotificationAsync({
       content: {
         title,
         body,
         sound: 'default',
+        categoryIdentifier,
+        priority: useActions ? Notifications.AndroidNotificationPriority.HIGH : Notifications.AndroidNotificationPriority.DEFAULT,
+        color: '#4E8BFF',
+        autoDismiss: true,
         data: {
           source: 'drome',
-          channelId: REMINDER_CHANNEL_ID,
+          channelId,
           ...safeNotificationData(data),
         },
       },
@@ -979,6 +1051,7 @@ export function handleDeepLink(url, router) {
 
 export function initNotificationListeners(router) {
   void trackNotificationSession();
+  void ensureReminderActionCategory();
 
   if (notificationResponseSubscription) {
     return () => {};
@@ -989,13 +1062,49 @@ export function initNotificationListeners(router) {
       const content = response.notification.request.content;
       const data = content.data ?? {};
       const taskId = data.taskId ?? data.task_id;
+      const rhythmId = data.rhythmId ?? data.rhythm_id;
       const reminderType = data.type ?? data.reminder_type ?? null;
+      const actionIdentifier = response.actionIdentifier ?? Notifications.DEFAULT_ACTION_IDENTIFIER;
+      const actionName =
+        actionIdentifier === DROME_NOTIFICATION_ACTIONS.start
+          ? 'start'
+          : actionIdentifier === DROME_NOTIFICATION_ACTIONS.later
+            ? 'later'
+            : actionIdentifier === DROME_NOTIFICATION_ACTIONS.open
+              ? 'open'
+              : actionIdentifier === Notifications.DISMISSED_ACTION_IDENTIFIER
+                ? 'dismissed'
+                : 'default';
 
       trackEvent('drome_notification_opened', {
         reminder_type: reminderType ?? (taskId ? 'task_reminder' : 'unknown'),
+        action: actionName,
       });
 
-      if (reminderType === 'rhythm_reminder') {
+      if (actionIdentifier === DROME_NOTIFICATION_ACTIONS.later) {
+        trackEvent('drome_notification_action_later', {
+          reminder_type: reminderType ?? (taskId ? 'task_reminder' : 'unknown'),
+        });
+        const userId = data.userId ?? data.user_id;
+        if (userId) {
+          void trackBehavioralEvent('notification_tapped', {
+            userId,
+            task_id: taskId ?? null,
+            rhythm_id: rhythmId ?? null,
+            source: reminderType ?? 'notification',
+            metadata: {
+              reminder_type: reminderType ?? (taskId ? 'task_reminder' : 'unknown'),
+              action: actionName,
+            },
+          });
+        }
+        // Later intentionally does not mutate or reschedule yet. Smart reminder cooldowns prevent loops.
+        return;
+      }
+
+      if (actionIdentifier === DROME_NOTIFICATION_ACTIONS.open) {
+        router.push('/(app)');
+      } else if (reminderType === 'rhythm_reminder') {
         router.push('/(app)/rhythms');
       } else if (taskId || reminderType === 'task_reminder') {
         router.push({
@@ -1020,9 +1129,11 @@ export function initNotificationListeners(router) {
         void trackBehavioralEvent('notification_tapped', {
           userId,
           task_id: taskId ?? null,
+          rhythm_id: rhythmId ?? null,
           source: reminderType ?? 'notification',
           metadata: {
             reminder_type: reminderType ?? (taskId ? 'task_reminder' : 'unknown'),
+            action: actionName,
           },
         });
       }

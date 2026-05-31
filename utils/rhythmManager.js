@@ -780,7 +780,11 @@ export async function completeRhythm(rhythmId, userId, dueKey = null) {
           newStreak: rhythm.current_streak ?? 0,
         });
       }
-      return rhythm;
+      return {
+        ...rhythm,
+        already_completed: true,
+        completed_due_key: nextDueKey,
+      };
     }
 
     const schedulingStyle = normalizeSchedulingStyle(rhythm.scheduling_style);
@@ -821,7 +825,11 @@ export async function completeRhythm(rhythmId, userId, dueKey = null) {
       });
     }
 
-    return updated;
+    return {
+      ...updated,
+      already_completed: false,
+      completed_due_key: nextDueKey,
+    };
   } finally {
     completingRhythms.delete(completionKey);
   }

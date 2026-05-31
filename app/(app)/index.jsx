@@ -740,8 +740,17 @@ export default function HomeScreen() {
                   ok: true,
                   deferredUntil: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
                   message: 'Later for now.',
-                }
+              }
               : await skipTask(currentTask.id, user.id);
+
+        if (action === 'complete' && isRhythmItem && result?.alreadyCompleted) {
+          setSkippedTaskId(null);
+          setSmartSelection(null);
+          closeBreakdown({ trackAbandon: false });
+          await loadQueue();
+          resetCardPosition();
+          return;
+        }
 
         if (typeof result?.momentum === 'number') {
           setSessionState((state) => ({

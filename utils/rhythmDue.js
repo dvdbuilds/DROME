@@ -2,6 +2,7 @@ import { trackEvent } from './analytics';
 import { trackBehavioralEvent } from './behavioralEvents';
 import {
   completeRhythm,
+  getRhythms,
   getRhythmDueKey,
   getRhythmTimingState,
 } from './rhythmManager';
@@ -157,10 +158,19 @@ export function rhythmToExecutionItem(rhythm, now = new Date()) {
 
 export function getDueRhythmExecutionItems(rhythms = [], now = new Date()) {
   if (!Array.isArray(rhythms)) return [];
-  return rhythms
+  const items = rhythms
     .filter((rhythm) => isRhythmDue(rhythm, now))
     .map((rhythm) => rhythmToExecutionItem(rhythm, now))
     .filter(Boolean);
+  const seen = new Set();
+  return items.filter((item) => {
+    const key = `${item.rhythm_id ?? item.id}:${item.due_key ?? 'current'}`;
+    if (seen.has(key)) {
+      return false;
+    }
+    seen.add(key);
+    return true;
+  });
 }
 
 function parseRhythmExecutionId(value) {
@@ -186,11 +196,48 @@ export async function markRhythmCompletedFromExecution(rhythmId) {
     return { ok: false, reason: 'missing_user' };
   }
 
-  const rhythm = await completeRhythm(parsed.rhythmId, userId, parsed.dueKey);
+  const currentRhythm = (await getRhythms(userId).catch(() => []))
+    .find((item) =>
+      [item?.id, item?.remote_id, item?.local_id]
+        .filter(Boolean)
+        .map(String)
+        .includes(String(parsed.rhythmId)),
+    );
+  const dueKey = parsed.dueKey ?? (currentRhythm ? getRhythmDueKey(currentRhythm, new Date()) : null);
+  const timingState = currentRhythm ? getRhythmTimingState(currentRhythm).state : null;
+  if (currentRhythm?.last_completed_due_key && currentRhythm.last_completed_due_key === dueKey) {
+    return {
+      ok: true,
+      rhythm: currentRhythm,
+      progress: null,
+      dueKey,
+      timingState,
+      alreadyCompleted: true,
+    };
+  }
+
+  const rhythm = await completeRhythm(parsed.rhythmId, userId, dueKey);
+  if (rhythm?.already_completed) {
+    return {
+      ok: true,
+      rhythm,
+      progress: null,
+      dueKey,
+      timingState: getRhythmTimingState(rhythm).state,
+      alreadyCompleted: true,
+    };
+  }
+
   const progress = await updateRhythmProgressAfterCompletion(rhythm, {
     userId,
-    dueKey: parsed.dueKey,
+    dueKey,
   });
+
+  void import('./smartReminders')
+    .then(({ cancelSmartReminderForItem }) =>
+      cancelSmartReminderForItem(rhythm?.remote_id ?? rhythm?.id ?? parsed.rhythmId),
+    )
+    .catch(() => null);
 
   void trackBehavioralEvent('rhythm_completed', {
     userId,
@@ -205,5 +252,12 @@ export async function markRhythmCompletedFromExecution(rhythmId) {
     difficulty_level: rhythm?.difficulty ?? rhythm?.difficulty_level ?? null,
   });
 
-  return { ok: true, rhythm, progress, dueKey: parsed.dueKey };
+  return {
+    ok: true,
+    rhythm,
+    progress,
+    dueKey,
+    timingState: getRhythmTimingState(rhythm).state,
+    alreadyCompleted: false,
+  };
 }

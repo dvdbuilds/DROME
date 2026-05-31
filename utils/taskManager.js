@@ -15,6 +15,7 @@ import { dedupeByStableId } from './dedupe';
 import { processSyncQueue } from './sync';
 import {
   completeRhythm,
+  getRhythmDueKey,
   getRhythmTimingState,
   getRhythms,
   updateRhythm,
@@ -679,8 +680,22 @@ export async function completeTask(taskId, userId) {
       throw new Error('Rhythm instance is missing a rhythm id.');
     }
 
+    const existingRhythm = (await getRhythms(userId).catch(() => []))
+      .find((item) => item.id === rhythmId || item.remote_id === rhythmId || item.local_id === rhythmId);
+    const completionDueKey = dueKey ?? (existingRhythm ? getRhythmDueKey(existingRhythm) : null);
+    if (
+      existingRhythm?.last_completed_due_key &&
+      existingRhythm.last_completed_due_key === completionDueKey
+    ) {
+      return { ok: true, rhythm: existingRhythm, alreadyCompleted: true };
+    }
+
     const momentum = await updateMomentum(userId, 'task_completed');
-    const rhythm = await completeRhythm(rhythmId, userId, dueKey);
+    const rhythm = await completeRhythm(rhythmId, userId, completionDueKey);
+    if (rhythm?.already_completed) {
+      return { ok: true, momentum, rhythm, alreadyCompleted: true };
+    }
+
     await trackEvent(
       'rhythm_completed',
       {

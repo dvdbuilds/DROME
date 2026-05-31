@@ -1061,6 +1061,18 @@ export default function RhythmsScreen() {
     setCompletingRhythmIds((current) => new Set(current).add(rhythm.id));
     try {
       const updatedRhythm = await completeRhythm(rhythm.id, user.id, dueKey);
+      if (updatedRhythm?.already_completed) {
+        setRhythms((current) =>
+          current.map((item) =>
+            item.id === rhythm.id ||
+            item.local_id === rhythm.local_id ||
+            (item.remote_id && item.remote_id === rhythm.remote_id)
+              ? { ...item, ...updatedRhythm }
+              : item,
+          ),
+        );
+        return;
+      }
       const progress = await updateRhythmProgressAfterCompletion(updatedRhythm ?? rhythm, {
         userId: user.id,
         dueKey,
@@ -1089,6 +1101,11 @@ export default function RhythmsScreen() {
         },
       });
       void trackWorkActivity('rhythm_completed', { userId: user.id });
+      void import('@/utils/smartReminders')
+        .then(({ cancelSmartReminderForItem }) =>
+          cancelSmartReminderForItem(updatedRhythm?.remote_id ?? updatedRhythm?.id ?? rhythm.remote_id ?? rhythm.id),
+        )
+        .catch(() => null);
       if (updatedRhythm) {
         setRhythms((current) =>
           current.map((item) =>

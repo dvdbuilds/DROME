@@ -162,9 +162,13 @@ export default function ProfileScreen() {
       tasks: localTasks.map(materializeLocalItem).filter(Boolean),
       rhythms: localRhythms.map(materializeLocalItem).filter(Boolean),
     });
+    const scheduledCount = Number(result.taskScheduled ?? 0) + Number(result.rhythmScheduled ?? 0);
+    const cooldownCount = Number(result.cooldownCount ?? 0);
     setSmartReminderStatus(
       result.ok
-        ? `${result.taskScheduled + result.rhythmScheduled} scheduled`
+        ? cooldownCount > 0
+          ? `${scheduledCount} scheduled, ${cooldownCount} cooling`
+          : `${scheduledCount} scheduled`
         : 'Refresh unavailable',
     );
   }

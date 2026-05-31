@@ -27,6 +27,7 @@ import {
   setPendingQuickCaptureDraft,
 } from '@/utils/quickCapture';
 import { enrichManualTaskInput } from '@/utils/taskInputEnrichment';
+import { getExecutionQueue } from '@/utils/taskManager';
 import { createTaskFromDraft } from '@/utils/taskStore';
 
 const UI = {
@@ -75,6 +76,25 @@ function buildQuickCaptureDraft(title, patch = {}) {
     original_text: null,
     ...patch,
   };
+}
+
+function normalizeCaptureTitle(value) {
+  return String(value ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+async function findRecentQuickCaptureDuplicate(userId, title) {
+  const normalizedTitle = normalizeCaptureTitle(title);
+  if (!userId || !normalizedTitle) return null;
+
+  const recentCutoffMs = 5 * 60 * 1000;
+  const now = Date.now();
+  const queue = await getExecutionQueue(userId, { localOnly: true }).catch(() => []);
+  return queue.find((item) => {
+    if (item?.source !== 'quick_capture') return false;
+    if (normalizeCaptureTitle(item.title) !== normalizedTitle) return false;
+    const createdAt = new Date(item.created_at ?? item.updated_at ?? 0).getTime();
+    return Number.isFinite(createdAt) && now - createdAt >= 0 && now - createdAt <= recentCutoffMs;
+  }) ?? null;
 }
 
 export default function QuickCaptureScreen() {
@@ -160,6 +180,18 @@ export default function QuickCaptureScreen() {
     setMessage(null);
 
     try {
+      const duplicate = await findRecentQuickCaptureDuplicate(user.id, draft.title);
+      if (duplicate) {
+        trackEvent('quick_capture_duplicate_reused', {
+          source: 'deep_link',
+          category: duplicate.category ?? draft.category ?? null,
+        });
+        await clearPendingQuickCaptureDraft();
+        setMessage('Saved. Back to your next move.');
+        setTimeout(() => router.replace('/(app)'), 450);
+        return;
+      }
+
       const created = await createTaskFromDraft(draft, { userId: user.id, source: 'quick_capture' });
       trackTaskCreated(user.id, created);
       trackEvent('quick_capture_saved', {

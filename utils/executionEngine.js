@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { trackEvent } from './analytics';
+import { analyzeTaskActionability } from './actionability';
 
 const MOMENTUM_KEY = 'drome_execution_momentum_state';
 const DEFAULT_MOMENTUM = 20;
@@ -55,6 +56,12 @@ function normalizeDate(value) {
   if (!value) return null;
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function ageHours(value, now = new Date()) {
+  const date = normalizeDate(value);
+  if (!date) return null;
+  return (new Date(now).getTime() - date.getTime()) / (60 * 60 * 1000);
 }
 
 function currentHour(now = new Date()) {
@@ -113,6 +120,25 @@ function isInactiveTask(task = {}) {
 
 function isRhythmExecutionItem(task = {}) {
   return task.type === 'rhythm' || task.type === 'rhythm_instance' || task.source === 'rhythm';
+}
+
+function getActionabilityReason(task = {}) {
+  if (task.is_actionable === false) {
+    return task.non_actionable_reason ?? 'not_actionable';
+  }
+  if (isRhythmExecutionItem(task)) {
+    return null;
+  }
+  return analyzeTaskActionability(task.title ?? task.name ?? '').reason;
+}
+
+function hasStrongExecutionSignal(task = {}, now = new Date()) {
+  if (task.due_date || task.due_time) return true;
+  if (task.preferred_time && task.preferred_time !== 'anytime') return true;
+  if (importanceBoost(task.importance) >= 18) return true;
+  if (isRhythmExecutionItem(task)) return true;
+  const age = ageHours(task.created_at ?? task.updated_at, now);
+  return Number.isFinite(age) && age >= 0 && age <= 6;
 }
 
 function dueScore(task = {}, now = new Date(), reasons = []) {
@@ -349,6 +375,11 @@ export function scoreTaskForExecution(task = {}, context = {}) {
   }
 
   const now = context.now ? new Date(context.now) : new Date();
+  const actionabilityReason = getActionabilityReason(task);
+  if (actionabilityReason) {
+    return { task, score: Number.NEGATIVE_INFINITY, reasons: ['needs_next_step', actionabilityReason] };
+  }
+
   const momentumState = sanitizeMomentumState(context.momentumState ?? {});
   const level = normalizeDifficultyLevel(task);
   const floorLevel = momentumState.currentFloorLevel;
@@ -363,6 +394,19 @@ export function scoreTaskForExecution(task = {}, context = {}) {
   score += dueScore(task, now, reasons);
   score += importanceBoost(task.importance);
 
+  const quickCaptureAge = task.source === 'quick_capture'
+    ? ageHours(task.created_at ?? task.updated_at, now)
+    : null;
+  if (Number.isFinite(quickCaptureAge) && quickCaptureAge >= 0) {
+    if (quickCaptureAge <= 2) {
+      score += 8;
+      reasons.push('fresh_quick_capture');
+    } else if (quickCaptureAge <= 24) {
+      score += 3;
+      reasons.push('recent_quick_capture');
+    }
+  }
+
   if (preferredTimeMatches(task.preferred_time, now)) {
     score += 14;
     reasons.push('preferred_time_match');
@@ -373,6 +417,11 @@ export function scoreTaskForExecution(task = {}, context = {}) {
   if (level < floorLevel) {
     score -= 16 + (floorLevel - level) * 6;
     reasons.push('below_floor');
+  }
+
+  if (level === 1 && !hasStrongExecutionSignal(task, now)) {
+    score -= 10;
+    reasons.push('easy_task_trap_guard');
   }
 
   if (isRhythmExecutionItem(task)) {

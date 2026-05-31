@@ -9,9 +9,10 @@ import { useTheme } from '@/hooks/use-theme';
 import { useAuth } from '@/utils/AuthContext';
 import {
   getBehavioralProfile,
-  getBehavioralProfileInsight,
+  getBehavioralInsightCards,
   getBehavioralProfileSummary,
 } from '@/utils/behavioralProfile';
+import { getLocalBehavioralEvents } from '@/utils/behavioralEvents';
 import { getRecentWorkSummary, restoreGlobalProgress } from '@/utils/globalProgress';
 import { formatDuration, getFlowStateStats } from '@/utils/flowState';
 import { trackEvent } from '@/utils/analytics';
@@ -38,6 +39,7 @@ export default function InsightsScreen() {
   const [recentWork, setRecentWork] = useState(null);
   const [flowStateStats, setFlowStateStats] = useState(null);
   const [behavioralProfile, setBehavioralProfile] = useState(null);
+  const [behavioralEvents, setBehavioralEvents] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
 
   const loadInsights = useCallback(async () => {
@@ -46,16 +48,18 @@ export default function InsightsScreen() {
       return;
     }
     setIsLoading(true);
-    const [nextProgress, nextRecentWork, nextFlowStateStats, nextBehavioralProfile] = await Promise.all([
+    const [nextProgress, nextRecentWork, nextFlowStateStats, nextBehavioralProfile, nextBehavioralEvents] = await Promise.all([
       restoreGlobalProgress(user.id),
       getRecentWorkSummary(user.id),
       getFlowStateStats(user.id),
       getBehavioralProfile(user.id),
+      getLocalBehavioralEvents(user.id).catch(() => []),
     ]);
     setGlobalProgress(nextProgress);
     setRecentWork(nextRecentWork);
     setFlowStateStats(nextFlowStateStats);
     setBehavioralProfile(nextBehavioralProfile);
+    setBehavioralEvents(nextBehavioralEvents);
     setIsLoading(false);
     trackEvent('global_progress_viewed', {
       has_progress_data: hasProgressData(nextProgress),
@@ -68,6 +72,11 @@ export default function InsightsScreen() {
       has_enough_data: profileSummary.has_enough_data,
       strongest_time_bucket: profileSummary.strongest_time_bucket,
       has_best_notification_hour: profileSummary.best_notification_hour != null,
+      insight_count: getBehavioralInsightCards({
+        profile: nextBehavioralProfile,
+        recentWork: nextRecentWork,
+        events: nextBehavioralEvents,
+      }).length,
     });
   }, [user?.id]);
 
@@ -101,14 +110,11 @@ export default function InsightsScreen() {
   ];
   const hasFlowStateData = Number(flowStateStats?.flow_state_count_7d ?? 0) > 0;
   const behavioralSummary = getBehavioralProfileSummary(behavioralProfile);
-  const behavioralInsight = behavioralSummary.has_enough_data
-    ? getBehavioralProfileInsight(behavioralProfile)
-    : 'DROME is still learning your rhythm.';
-  const completionBalanceInsight =
-    behavioralSummary.has_enough_data &&
-    Number(behavioralProfile?.completed_task_count ?? 0) > Number(behavioralProfile?.skipped_task_count ?? 0)
-      ? "You've completed more tasks than skipped recently."
-      : null;
+  const behavioralInsightCards = getBehavioralInsightCards({
+    profile: behavioralProfile,
+    recentWork,
+    events: behavioralEvents,
+  });
   const flowStateCards = [
     {
       label: 'Flow States this week',
@@ -174,17 +180,25 @@ export default function InsightsScreen() {
         </View>
       )}
 
-      <Text style={[styles.sectionTitle, { color: colors.text }]}>Recent work</Text>
-      {behavioralInsight ? (
+      <Text style={[styles.sectionTitle, { color: colors.text }]}>Motion insights</Text>
+      <View style={styles.insightGrid}>
+        {behavioralInsightCards.map((card) => (
+          <View key={`${card.label}-${card.value}`} style={[styles.insightCard, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+            <Text style={[styles.progressLabel, { color: colors.textMuted }]}>{card.label}</Text>
+            <Text style={[styles.insightValue, { color: colors.text }]}>{card.value}</Text>
+            <Text style={[styles.progressCopy, { color: colors.textMuted }]}>{card.copy}</Text>
+          </View>
+        ))}
+      </View>
+      {!behavioralSummary.has_enough_data && behavioralInsightCards.some((card) => card.label !== 'Learning') ? (
         <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]}>
-          <Text style={[styles.bodyText, { color: colors.textMuted }]}>{behavioralInsight}</Text>
-          {completionBalanceInsight ? (
-            <Text style={[styles.bodyText, { color: colors.textMuted, marginTop: 8 }]}>
-              {completionBalanceInsight}
-            </Text>
-          ) : null}
+          <Text style={[styles.bodyText, { color: colors.textMuted }]}>
+            DROME will learn your rhythm as you use it.
+          </Text>
         </View>
       ) : null}
+
+      <Text style={[styles.sectionTitle, { color: colors.text }]}>Recent work</Text>
       <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]}>
         <Text style={[styles.recentLine, { color: colors.text }]}>
           {Number(recentWork?.work_period_count ?? 0)} work periods this week
@@ -231,6 +245,25 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 10,
     marginBottom: 14,
+  },
+  insightGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginBottom: 10,
+  },
+  insightCard: {
+    width: '48%',
+    minHeight: 118,
+    borderRadius: 18,
+    borderWidth: 1,
+    padding: 13,
+  },
+  insightValue: {
+    fontFamily: fonts.display,
+    fontSize: 24,
+    marginTop: 10,
+    marginBottom: 6,
   },
   progressCard: {
     width: '48%',

@@ -482,3 +482,114 @@ export function getBehavioralProfileInsight(profile) {
   const displayHour = hour % 12 === 0 ? 12 : hour % 12;
   return `You tend to show up most around ${displayHour} ${suffix}.`;
 }
+
+function displayHour(hour) {
+  const number = Number(hour);
+  if (!Number.isFinite(number)) return null;
+  const rounded = Math.max(0, Math.min(23, Math.round(number)));
+  const suffix = rounded >= 12 ? 'PM' : 'AM';
+  const display = rounded % 12 === 0 ? 12 : rounded % 12;
+  return `${display} ${suffix}`;
+}
+
+function displayHourWindow(hour) {
+  const number = Number(hour);
+  if (!Number.isFinite(number)) return null;
+  const start = Math.max(0, Math.min(23, Math.round(number)));
+  const end = (start + 2) % 24;
+  return `${displayHour(start)}-${displayHour(end)}`;
+}
+
+function countEventsSince(events = [], eventTypes = [], days = 7) {
+  const supported = new Set(eventTypes);
+  const since = Date.now() - days * 24 * 60 * 60 * 1000;
+  return events.filter((event) => {
+    const type = String(event?.event_type ?? event?.eventType ?? '').trim();
+    if (!supported.has(type)) return false;
+    const createdAt = new Date(event?.created_at ?? event?.timestamp ?? 0).getTime();
+    return Number.isFinite(createdAt) && createdAt >= since;
+  }).length;
+}
+
+function momentumCopy(momentum) {
+  const value = Number(momentum);
+  if (!Number.isFinite(value)) return null;
+  if (value <= 29) return 'Small starts are the right move right now.';
+  if (value <= 59) return 'You are building a steady work window.';
+  return 'You have been finding your way back into lock-in.';
+}
+
+export function getBehavioralInsightCards({ profile, recentWork, events = [] } = {}) {
+  const summary = getBehavioralProfileSummary(profile);
+  const cards = [];
+  const totalRecentActions =
+    Number(recentWork?.task_completed_count ?? 0) + Number(recentWork?.rhythm_completed_count ?? 0);
+  const reentryCount = countEventsSince(events, ['reentry_viewed', 'reentry_start_small_tapped']);
+
+  const peakHour = summary.peak_hours[0];
+  const peakWindow = displayHourWindow(peakHour);
+  if (peakWindow) {
+    cards.push({
+      label: 'Strongest window',
+      value: peakWindow,
+      copy: `You moved most often around ${displayHour(peakHour)}.`,
+    });
+  }
+
+  if (totalRecentActions > 0) {
+    cards.push({
+      label: 'Recent motion',
+      value: `${totalRecentActions}`,
+      copy: totalRecentActions === 1 ? 'One small start this week.' : 'Small starts are adding up.',
+    });
+  }
+
+  const rhythmCount = Number(recentWork?.rhythm_completed_count ?? 0);
+  if (rhythmCount > 0) {
+    cards.push({
+      label: 'Rhythm return',
+      value: `${rhythmCount}`,
+      copy: rhythmCount === 1
+        ? 'You returned to a rhythm this week.'
+        : 'Your rhythm is becoming easier to return to.',
+    });
+  }
+
+  if (reentryCount > 0) {
+    cards.push({
+      label: 'Restarts',
+      value: `${reentryCount}`,
+      copy: `You restarted ${reentryCount} ${reentryCount === 1 ? 'time' : 'times'} this week. That counts.`,
+    });
+  }
+
+  const reminderHour = displayHour(summary.best_notification_hour);
+  if (reminderHour) {
+    cards.push({
+      label: 'Reminder window',
+      value: reminderHour,
+      copy: 'This looks like a useful time for reminders.',
+    });
+  }
+
+  const momentum = momentumCopy(summary.momentum_avg);
+  if (momentum) {
+    cards.push({
+      label: 'Momentum',
+      value: summary.momentum_avg <= 29 ? 'Warming up' : summary.momentum_avg <= 59 ? 'Moving' : 'Locked in',
+      copy: momentum,
+    });
+  }
+
+  if (cards.length === 0) {
+    return [
+      {
+        label: 'Learning',
+        value: 'Soon',
+        copy: 'DROME will learn your rhythm as you use it.',
+      },
+    ];
+  }
+
+  return cards.slice(0, 4);
+}

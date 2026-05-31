@@ -1,6 +1,7 @@
 import { supabase } from './supabase';
 import * as Crypto from 'expo-crypto';
 import { trackEvent } from './eventTracker';
+import { analyzeTaskActionability } from './actionability';
 import {
   LOCAL_COLLECTIONS,
   enqueueSyncOperation,
@@ -121,6 +122,12 @@ function parseDueDateTime(task) {
   return due;
 }
 
+function ageHours(value, now = new Date()) {
+  const date = value ? new Date(value) : null;
+  if (!date || Number.isNaN(date.getTime())) return null;
+  return (now.getTime() - date.getTime()) / (60 * 60 * 1000);
+}
+
 function getPreferredTimeWindow(preferredTime) {
   switch (preferredTime) {
     case 'morning':
@@ -183,6 +190,21 @@ function getTaskTimingScore(task, now = new Date()) {
   return score;
 }
 
+function isExecutableQueueItem(task = {}) {
+  if (task.type === 'rhythm_instance' || task.type === 'rhythm') {
+    return true;
+  }
+
+  const status = String(task.status ?? '').trim().toLowerCase();
+  if (task.deleted_at || task.archived_at || ['completed', 'complete', 'done', 'archived', 'deleted'].includes(status)) {
+    return false;
+  }
+  if (task.is_actionable === false) {
+    return false;
+  }
+  return !analyzeTaskActionability(task.title ?? '').reason;
+}
+
 export function createRhythmInstance(rhythm) {
   return rhythmToExecutionItem(rhythm);
 }
@@ -235,7 +257,7 @@ function dedupeQueueItems(items) {
 }
 
 function sortQueueItems(items, session) {
-  return [...items].sort(
+  return [...items].filter(isExecutableQueueItem).sort(
     (a, b) => scoreTask(b, session?.profile, session) - scoreTask(a, session?.profile, session),
   );
 }
@@ -268,6 +290,10 @@ function logExecutionQueueDebug({
 }
 
 function scoreTask(task, userProfile, session) {
+  if (!isExecutableQueueItem(task)) {
+    return Number.NEGATIVE_INFINITY;
+  }
+
   const importance = IMPORTANCE_WEIGHTS[task.importance] ?? IMPORTANCE_WEIGHTS.kinda;
   const difficulty = parseDifficulty(task.difficulty);
   const easiness = 6 - difficulty;
@@ -309,6 +335,23 @@ function scoreTask(task, userProfile, session) {
   }).score;
   score += getTaskTimingScore(task);
 
+  const quickCaptureAge = task.source === 'quick_capture'
+    ? ageHours(task.created_at ?? task.updated_at)
+    : null;
+  if (Number.isFinite(quickCaptureAge) && quickCaptureAge >= 0) {
+    score += quickCaptureAge <= 2 ? 0.8 : quickCaptureAge <= 24 ? 0.25 : 0;
+  }
+
+  const hasStrongSignal =
+    task.due_date ||
+    task.due_time ||
+    (task.preferred_time && task.preferred_time !== 'anytime') ||
+    importance >= IMPORTANCE_WEIGHTS.a_lot ||
+    (Number.isFinite(quickCaptureAge) && quickCaptureAge >= 0 && quickCaptureAge <= 6);
+  if (difficulty === 1 && !hasStrongSignal) {
+    score -= 0.8;
+  }
+
   if ((task.skip_count ?? 0) >= 2) {
     score *= 0.7;
   }
@@ -326,7 +369,7 @@ export function selectNextTask(tasks, userProfile = null, session = null) {
     return null;
   }
 
-  return [...tasks].sort((a, b) => {
+  return [...tasks].filter(isExecutableQueueItem).sort((a, b) => {
     const scoreDelta = scoreTask(b, userProfile, session) - scoreTask(a, userProfile, session);
     if (scoreDelta !== 0) {
       return scoreDelta;

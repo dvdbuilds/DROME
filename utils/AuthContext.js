@@ -13,6 +13,7 @@ import {
 } from './auth';
 import { identifyUser, resetAnalytics } from './analytics';
 import { hasCompletedOnboarding } from './onboarding';
+import { getPendingQuickCaptureDraft } from './quickCapture';
 import { ensureUserActivityRow, shouldShowReentry } from './reentry';
 import { supabase } from './supabase';
 
@@ -29,8 +30,9 @@ function useProtectedRoute(user, isLoading) {
 
     const inOnboarding = segments[0] === '(onboarding)';
     const inReentry = segments[0] === 'reentry';
+    const inQuickCapture = segments[0] === 'quick-capture';
 
-    if (!user && !inOnboarding) {
+    if (!user && !inOnboarding && !inQuickCapture) {
       router.replace('/(onboarding)');
       return;
     }
@@ -40,9 +42,10 @@ function useProtectedRoute(user, isLoading) {
 
       async function routeAuthenticatedUser() {
         try {
-          const [onboardingComplete, showReentry] = await Promise.all([
+          const [onboardingComplete, showReentry, pendingQuickCaptureDraft] = await Promise.all([
             hasCompletedOnboarding(),
             shouldShowReentry(user.id),
+            getPendingQuickCaptureDraft(),
           ]);
 
           if (cancelled) {
@@ -53,6 +56,15 @@ function useProtectedRoute(user, isLoading) {
             if (!inOnboarding) {
               router.replace('/(onboarding)');
             }
+            return;
+          }
+
+          if (pendingQuickCaptureDraft && !inQuickCapture) {
+            router.replace('/quick-capture');
+            return;
+          }
+
+          if (inQuickCapture) {
             return;
           }
 

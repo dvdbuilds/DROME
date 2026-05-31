@@ -1,5 +1,6 @@
 import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
 import { Stack, useRouter } from 'expo-router';
+import * as Linking from 'expo-linking';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef } from 'react';
@@ -14,6 +15,7 @@ import { initSentry, Sentry, setSentryUserContext } from '@/services/monitoring/
 import { AuthProvider, useAuth } from '@/utils/AuthContext';
 import { registerBackgroundSync } from '@/utils/backgroundSync';
 import { initNotificationListeners } from '@/utils/notifications';
+import { parseQuickCaptureDeepLink, setPendingQuickCaptureDraft } from '@/utils/quickCapture';
 import { initRevenueCat } from '@/utils/subscription';
 import { initSyncListeners, restoreCloudData } from '@/utils/sync';
 import '@/utils/i18n';
@@ -54,6 +56,7 @@ function RootNavigator() {
   const router = useRouter();
   const { isLoading, profile, user } = useAuth();
   const hasHiddenSplash = useRef(false);
+  const handledInitialUrl = useRef(false);
 
   useEffect(() => {
     void registerBackgroundSync();
@@ -62,6 +65,61 @@ function RootNavigator() {
 
     return () => {
       cleanupNotifications?.();
+    };
+  }, [router]);
+
+  useEffect(() => {
+    let isMounted = true;
+
+    async function openQuickCaptureUrl(url: string | null, source: string) {
+      const parsed = parseQuickCaptureDeepLink(url);
+      if (__DEV__) {
+        console.log('[quick-capture-link]', {
+          source,
+          hasUrl: Boolean(url),
+          route: parsed.route,
+          path: parsed.path,
+          isQuickCapture: parsed.isQuickCapture,
+          hasText: Boolean(parsed.text),
+        });
+      }
+      if (!parsed.isQuickCapture || !isMounted) {
+        return false;
+      }
+
+      if (parsed.text) {
+        await setPendingQuickCaptureDraft(parsed.text).catch((error) => {
+          if (__DEV__) {
+            console.warn('[quick-capture-link] draft park skipped:', error?.message ?? error);
+          }
+        });
+      }
+
+      router.replace({
+        pathname: '/quick-capture',
+        params: parsed.text ? { text: parsed.text } : {},
+      });
+      return true;
+    }
+
+    if (!handledInitialUrl.current) {
+      handledInitialUrl.current = true;
+      void Linking.getInitialURL()
+        .then((url) => openQuickCaptureUrl(url, 'initial'))
+        .catch((error) => {
+          if (__DEV__) {
+            console.warn('[quick-capture-link] initial URL skipped:', error?.message ?? error);
+          }
+        });
+    }
+
+    const subscription = Linking.addEventListener('url', ({ url }) => {
+      void openQuickCaptureUrl(url, 'event');
+    });
+
+    return () => {
+      isMounted = false;
+      subscription.remove();
     };
   }, [router]);
 

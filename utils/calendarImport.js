@@ -3,11 +3,12 @@ import * as Calendar from 'expo-calendar';
 import { Platform } from 'react-native';
 
 import { trackEvent } from './analytics';
+import { classifyCalendarItem } from './calendarConversionRules';
 
 const SETTINGS_KEY = 'drome_calendar_import_settings';
 const STAGED_PREFIX = 'drome_calendar_import_staged';
 const IMPORT_WINDOW_DAYS = 14;
-const MAX_EVENTS_PER_IMPORT = 80;
+const MAX_ITEMS_PER_IMPORT = 80;
 
 function stagedKey(userId) {
   return `${STAGED_PREFIX}_${userId}`;
@@ -37,13 +38,27 @@ function eventStartKey(value) {
   return date ? date.toISOString() : 'unknown_start';
 }
 
-function duplicateKey({ provider = 'device', calendarId, eventId, startDate }) {
+function duplicateKey({ provider = 'device', itemType = 'event', calendarId, itemId, startDate }) {
   return [
     provider,
+    safeString(itemType, 40) || 'unknown_type',
     safeString(calendarId, 120) || 'unknown_calendar',
-    safeString(eventId, 120) || 'unknown_event',
+    safeString(itemId, 120) || 'unknown_item',
     eventStartKey(startDate),
   ].join(':');
+}
+
+function ensureStagedItemId(item = {}) {
+  return (
+    item.id ||
+    duplicateKey({
+      provider: item.provider ?? 'device',
+      itemType: item.itemType ?? item.item_type ?? 'unknown',
+      calendarId: item.calendar_id ?? item.calendarId,
+      itemId: item.item_id ?? item.event_id ?? item.reminder_id,
+      startDate: item.start_at ?? item.startDate,
+    })
+  );
 }
 
 function recurrenceSummary(event = {}) {
@@ -61,80 +76,52 @@ function recurrenceSummary(event = {}) {
   return 'recurring';
 }
 
-function hasAny(text, patterns) {
-  return patterns.some((pattern) => pattern.test(text));
+export function suggestCalendarImportType(item = {}) {
+  return classifyCalendarItem(item).type;
 }
 
-export function suggestCalendarImportType(item = {}) {
-  const title = String(item.title ?? '').trim().toLowerCase();
-  const recurring = Boolean(item.is_recurring || item.recurrence_summary);
+function suggestionPayloadKey(type) {
+  if (type === 'task') return 'task';
+  if (type === 'rhythm') return 'rhythm';
+  if (type === 'reminder') return 'reminder';
+  if (type === 'social_reminder') return 'social_reminder';
+  if (type === 'execution_window') return 'execution_window';
+  return null;
+}
 
-  if (
-    hasAny(title, [
-      /\bbirthday\b/,
-      /\bholiday\b/,
-      /\bout of office\b/,
-      /\booo\b/,
-      /\bbusy\b/,
-      /\bunavailable\b/,
-    ])
-  ) {
-    return 'ignore';
+function ensureCalendarSuggestion(item = {}) {
+  const type = String(item.suggested_type ?? '').trim();
+  const payloadKey = suggestionPayloadKey(type);
+  const hasCompleteSuggestion =
+    payloadKey &&
+    item.suggested_payload?.[payloadKey] &&
+    item.suggestion_reason &&
+    item.suggestion_confidence;
+
+  if (hasCompleteSuggestion) {
+    return item;
   }
 
-  if (
-    recurring &&
-    hasAny(title, [
-      /\bgym\b/,
-      /\bworkout\b/,
-      /\bclass\b/,
-      /\bstudy\b/,
-      /\bpractice\b/,
-      /\blesson\b/,
-    ])
-  ) {
-    return 'rhythm';
-  }
+  const suggestion = classifyCalendarItem(item);
+  return {
+    ...item,
+    suggested_type: suggestion.type,
+    suggestion_confidence: suggestion.confidence,
+    suggestion_reason: suggestion.reason,
+    suggested_payload: suggestion.payload,
+  };
+}
 
-  if (
-    hasAny(title, [
-      /\bsubmit\b/,
-      /\bdeadline\b/,
-      /\bdue\b/,
-      /\bassignment\b/,
-      /\bexam\b/,
-      /\btest\b/,
-      /\bpresentation\b/,
-    ])
-  ) {
-    return 'task';
-  }
+function looksLikeBirthday(title = '', calendar = null) {
+  const text = `${safeString(title)} ${safeString(calendar?.title)} ${safeString(calendar?.type)} ${safeString(
+    calendar?.source?.type,
+  )}`.toLowerCase();
+  return /\b(birthday|birthdays|bday)\b/.test(text);
+}
 
-  if (
-    hasAny(title, [
-      /\bclass\b/,
-      /\bmeeting\b/,
-      /\bstudy group\b/,
-      /\bappointment\b/,
-      /\bexam\b/,
-    ])
-  ) {
-    return 'reminder';
-  }
-
-  if (
-    hasAny(title, [
-      /\bstudy\b/,
-      /\bfocus\b/,
-      /\bwork block\b/,
-      /\bproject time\b/,
-      /\bdeep work\b/,
-    ])
-  ) {
-    return 'execution_window';
-  }
-
-  return 'pending';
+function detectCalendarEventItemType(event = {}, calendar = null) {
+  if (looksLikeBirthday(event.title, calendar)) return 'birthday';
+  return 'event';
 }
 
 function sanitizeCalendarEvent(event = {}, calendar = null) {
@@ -144,14 +131,18 @@ function sanitizeCalendarEvent(event = {}, calendar = null) {
   const recurrence = recurrenceSummary(event);
   const calendarId = safeString(event.calendarId ?? calendar?.id, 120);
   const eventId = safeString(event.id ?? event.eventIdentifier, 120);
+  const itemType = detectCalendarEventItemType(event, calendar);
   const staged = {
     id: duplicateKey({
       provider: 'device',
+      itemType,
       calendarId,
-      eventId,
+      itemId: eventId,
       startDate,
     }),
     provider: 'device',
+    itemType,
+    item_id: eventId,
     calendar_id: calendarId,
     calendar_title: safeString(calendar?.title, 80) || null,
     event_id: eventId,
@@ -169,7 +160,54 @@ function sanitizeCalendarEvent(event = {}, calendar = null) {
     updated_at: new Date().toISOString(),
   };
 
-  staged.suggested_type = suggestCalendarImportType(staged);
+  const suggestion = classifyCalendarItem(staged);
+  staged.suggested_type = suggestion.type;
+  staged.suggestion_confidence = suggestion.confidence;
+  staged.suggestion_reason = suggestion.reason;
+  staged.suggested_payload = suggestion.payload;
+  return staged;
+}
+
+function sanitizeCalendarReminder(reminder = {}, calendar = null) {
+  const title = safeString(reminder.title || 'Untitled reminder');
+  const startDate = asDate(reminder.dueDate ?? reminder.startDate ?? reminder.start_date ?? reminder.due_date);
+  const endDate = asDate(reminder.dueDate ?? reminder.endDate ?? reminder.end_date);
+  const calendarId = safeString(reminder.calendarId ?? calendar?.id, 120);
+  const reminderId = safeString(reminder.id ?? reminder.reminderIdentifier, 120);
+  const staged = {
+    id: duplicateKey({
+      provider: 'device',
+      itemType: 'reminder',
+      calendarId,
+      itemId: reminderId,
+      startDate,
+    }),
+    provider: 'device',
+    itemType: 'reminder',
+    item_id: reminderId,
+    calendar_id: calendarId,
+    calendar_title: safeString(calendar?.title, 80) || null,
+    event_id: null,
+    reminder_id: reminderId,
+    title,
+    start_at: startDate?.toISOString() ?? null,
+    end_at: endDate?.toISOString() ?? null,
+    all_day: Boolean(reminder.allDay),
+    recurrence_summary: null,
+    is_recurring: false,
+    time_zone: safeString(reminder.timeZone ?? reminder.timeZoneId, 80) || null,
+    last_modified_at: asDate(reminder.lastModifiedDate ?? reminder.lastModifiedAt)?.toISOString() ?? null,
+    status: 'pending',
+    suggested_type: null,
+    imported_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  };
+
+  const suggestion = classifyCalendarItem(staged);
+  staged.suggested_type = suggestion.type;
+  staged.suggestion_confidence = suggestion.confidence;
+  staged.suggestion_reason = suggestion.reason;
+  staged.suggested_payload = suggestion.payload;
   return staged;
 }
 
@@ -191,6 +229,7 @@ export async function getCalendarImportSettings() {
   return {
     enabled: settings.enabled === true,
     permission_status: settings.permission_status ?? 'unknown',
+    reminders_permission_status: settings.reminders_permission_status ?? 'unknown',
     last_imported_at: settings.last_imported_at ?? null,
   };
 }
@@ -248,7 +287,14 @@ export async function requestCalendarImportPermission() {
 export async function getStagedCalendarImports(userId) {
   if (!userId) return [];
   const items = await readJson(stagedKey(userId), []);
-  return Array.isArray(items) ? items : [];
+  if (!Array.isArray(items)) return [];
+  return items.map((item) =>
+    ensureCalendarSuggestion({
+      ...item,
+      id: ensureStagedItemId(item),
+      status: item.status === 'ignored' || item.status === 'removed' ? 'pending' : item.status ?? 'pending',
+    }),
+  );
 }
 
 export async function saveStagedCalendarImports(userId, imports = []) {
@@ -257,19 +303,20 @@ export async function saveStagedCalendarImports(userId, imports = []) {
   const byId = new Map(existing.map((item) => [item.id, item]));
 
   imports.forEach((item) => {
-    const existingItem = byId.get(item.id);
-    if (existingItem?.status && existingItem.status !== 'pending') {
-      byId.set(item.id, {
+    const itemWithId = ensureCalendarSuggestion({ ...item, id: ensureStagedItemId(item) });
+    const existingItem = byId.get(itemWithId.id);
+    if (existingItem?.status === 'converted') {
+      byId.set(itemWithId.id, {
         ...existingItem,
-        ...item,
-        status: existingItem.status,
+        ...itemWithId,
+        status: 'converted',
         reviewed_at: existingItem.reviewed_at ?? null,
       });
     } else {
-      byId.set(item.id, {
+      byId.set(itemWithId.id, {
         ...(existingItem ?? {}),
-        ...item,
-        status: existingItem?.status ?? item.status ?? 'pending',
+        ...itemWithId,
+        status: itemWithId.status ?? 'pending',
       });
     }
   });
@@ -295,6 +342,85 @@ export async function updateStagedCalendarImport(userId, itemId, patch = {}) {
   return next;
 }
 
+export async function removeStagedCalendarImport(userId, itemId) {
+  if (!userId || !itemId) return [];
+  const items = await getStagedCalendarImports(userId);
+  const next = items.filter((item) => item.id !== itemId);
+  await writeJson(stagedKey(userId), next);
+  return next;
+}
+
+async function importDeviceEvents(start, end) {
+  const calendars = await Calendar.getCalendarsAsync(Calendar.EntityTypes.EVENT);
+  const readableCalendars = (calendars ?? []).filter((calendar) => calendar?.id);
+  const calendarIds = readableCalendars.map((calendar) => calendar.id);
+  if (calendarIds.length === 0) return [];
+
+  const events = await Calendar.getEventsAsync(calendarIds, start, end);
+  const calendarById = new Map(readableCalendars.map((calendar) => [calendar.id, calendar]));
+  return (events ?? [])
+    .slice(0, MAX_ITEMS_PER_IMPORT)
+    .map((event) => sanitizeCalendarEvent(event, calendarById.get(event.calendarId)))
+    .filter((item) => item.item_id && item.start_at);
+}
+
+async function requestReminderImportPermissionIfAvailable() {
+  if (Platform.OS !== 'ios') {
+    return { ok: false, reason: 'reminders_unavailable', status: 'unavailable', granted: false };
+  }
+
+  try {
+    let permission = await Calendar.getRemindersPermissionsAsync();
+    let status = normalizeStatus(permission?.status);
+    if (status !== 'granted') {
+      permission = await Calendar.requestRemindersPermissionsAsync();
+      status = normalizeStatus(permission?.status);
+    }
+
+    await updateCalendarImportSettings({ reminders_permission_status: status });
+    return { ok: true, status, granted: status === 'granted' };
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[calendar-import] reminder permission skipped:', error?.message ?? error);
+    }
+    await updateCalendarImportSettings({ reminders_permission_status: 'unavailable' });
+    return { ok: false, reason: 'reminders_unavailable', status: 'unavailable', granted: false };
+  }
+}
+
+async function importDeviceReminders(start, end) {
+  const permission = await requestReminderImportPermissionIfAvailable();
+  if (!permission.granted) {
+    return { items: [], status: permission.status, skipped: true };
+  }
+
+  try {
+    const calendars = await Calendar.getCalendarsAsync(Calendar.EntityTypes.REMINDER);
+    const readableCalendars = (calendars ?? []).filter((calendar) => calendar?.id);
+    const calendarIds = readableCalendars.map((calendar) => calendar.id);
+    if (calendarIds.length === 0) return { items: [], status: 'granted', skipped: false };
+
+    const reminders = await Calendar.getRemindersAsync(
+      calendarIds,
+      Calendar.ReminderStatus?.INCOMPLETE ?? 'incomplete',
+      start,
+      end,
+    );
+    const calendarById = new Map(readableCalendars.map((calendar) => [calendar.id, calendar]));
+    const items = (reminders ?? [])
+      .slice(0, MAX_ITEMS_PER_IMPORT)
+      .map((reminder) => sanitizeCalendarReminder(reminder, calendarById.get(reminder.calendarId)))
+      .filter((item) => item.item_id && item.start_at);
+
+    return { items, status: 'granted', skipped: false };
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[calendar-import] reminder import skipped:', error?.message ?? error);
+    }
+    return { items: [], status: 'unavailable', skipped: true };
+  }
+}
+
 export async function importUpcomingCalendarItems({ userId, days = IMPORT_WINDOW_DAYS } = {}) {
   if (!userId) return { ok: false, reason: 'missing_user' };
 
@@ -304,30 +430,24 @@ export async function importUpcomingCalendarItems({ userId, days = IMPORT_WINDOW
   }
 
   try {
-    const calendars = await Calendar.getCalendarsAsync(Calendar.EntityTypes.EVENT);
-    const readableCalendars = (calendars ?? []).filter((calendar) => calendar?.id);
-    const calendarIds = readableCalendars.map((calendar) => calendar.id);
-    if (calendarIds.length === 0) {
-      return { ok: true, importedCount: 0, stagedCount: 0, staged: [] };
-    }
-
     const start = new Date();
     const end = new Date();
     end.setDate(end.getDate() + Math.max(1, Math.min(30, Number(days) || IMPORT_WINDOW_DAYS)));
-    const events = await Calendar.getEventsAsync(calendarIds, start, end);
-    const calendarById = new Map(readableCalendars.map((calendar) => [calendar.id, calendar]));
-    const sanitized = (events ?? [])
-      .slice(0, MAX_EVENTS_PER_IMPORT)
-      .map((event) => sanitizeCalendarEvent(event, calendarById.get(event.calendarId)))
-      .filter((item) => item.event_id && item.start_at);
+    const eventItems = await importDeviceEvents(start, end);
+    const reminderResult = await importDeviceReminders(start, end);
+    // Google Tasks will require a separate Google Tasks API + OAuth integration later.
+    const sanitized = [...eventItems, ...reminderResult.items].slice(0, MAX_ITEMS_PER_IMPORT);
     const staged = await saveStagedCalendarImports(userId, sanitized);
     await updateCalendarImportSettings({
       enabled: true,
       permission_status: 'granted',
+      reminders_permission_status: reminderResult.status ?? 'unknown',
       last_imported_at: new Date().toISOString(),
     });
     trackEvent('calendar_import_completed', {
       import_count: sanitized.length,
+      event_count: eventItems.length,
+      reminder_count: reminderResult.items.length,
       staged_count: staged.filter((item) => item.status === 'pending').length,
       window_days: Math.max(1, Math.min(30, Number(days) || IMPORT_WINDOW_DAYS)),
     });
@@ -345,4 +465,3 @@ export async function importUpcomingCalendarItems({ userId, days = IMPORT_WINDOW
     return { ok: false, reason: 'import_error', staged: await getStagedCalendarImports(userId) };
   }
 }
-

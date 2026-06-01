@@ -58,7 +58,8 @@
       [
         "expo-calendar",
         {
-          "calendarPermission": "Allow DROME to read upcoming calendar items you choose to import for review."
+          "calendarPermission": "Allow DROME to read upcoming calendar items you choose to import for review.",
+          "remindersPermission": "Allow DROME to read reminders you choose to import for review."
         }
       ],
       [

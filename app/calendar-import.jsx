@@ -341,13 +341,6 @@ export default function CalendarImportScreen() {
       getCalendarImportPermissionStatus(),
       getStagedCalendarImports(userId),
     ]);
-    if (__DEV__) {
-      console.log('[calendar-import-ui] staged loaded', {
-        permissionStatus: permission.status ?? 'unknown',
-        stagedCount: staged.length,
-        activeItemsCount: staged.filter(isActiveReviewItem).length,
-      });
-    }
     setPermissionStatus(permission.status ?? 'unknown');
     setItems(staged);
     setSelectedIds((current) => {
@@ -365,9 +358,6 @@ export default function CalendarImportScreen() {
 
   async function startImport() {
     if (!userId || isImporting) return;
-    if (__DEV__) {
-      console.log('[calendar-import-ui] import button pressed', { hasUserId: Boolean(userId) });
-    }
     setIsImporting(true);
     setMessage('');
 
@@ -384,17 +374,6 @@ export default function CalendarImportScreen() {
       }
 
       const result = await importUpcomingCalendarItems({ userId, days: importWindowDays });
-      if (__DEV__) {
-        console.log('[calendar-import-ui] import result', {
-          ok: result.ok,
-          reason: result.reason ?? null,
-          importedCount: result.importedCount ?? null,
-          stagedCount: result.stagedCount ?? null,
-          returnedStagedCount: result.staged?.length ?? 0,
-          activeItemsCount: (result.staged ?? []).filter(isActiveReviewItem).length,
-          importWindowDays,
-        });
-      }
       setItems(result.staged ?? []);
       setSelectedIds(new Set());
       if (result.ok) {
@@ -447,7 +426,6 @@ export default function CalendarImportScreen() {
       } else {
         nextSelected.add(key);
       }
-      if (__DEV__) console.log('[calendar-import] selected count', nextSelected.size);
       return nextSelected;
     });
   }
@@ -457,7 +435,6 @@ export default function CalendarImportScreen() {
     setSelectedIds((current) => {
       const allSelected = selectableIds.length > 0 && selectableIds.every((id) => current.has(id));
       const nextSelected = allSelected ? new Set() : new Set(selectableIds);
-      if (__DEV__) console.log('[calendar-import] select all count', nextSelected.size);
       return nextSelected;
     });
   }
@@ -511,12 +488,6 @@ export default function CalendarImportScreen() {
 
       if (type === 'rhythm' && suggestion.payload.rhythm) {
         attemptedPayload = suggestion.payload.rhythm;
-        if (__DEV__) {
-          console.log('[calendar-import] creating rhythm from calendar item', {
-            type,
-            payload: attemptedPayload,
-          });
-        }
         created = await createRhythmFromDraft(attemptedPayload, {
           userId,
           source: 'calendar_import',
@@ -528,20 +499,10 @@ export default function CalendarImportScreen() {
           setMessage('DROME could not prepare that item right now.');
           return null;
         }
-        if (__DEV__) {
-          console.log('[calendar-import] creating task from calendar item', {
-            type,
-            payload: attemptedPayload,
-          });
-        }
         created = await createTaskFromDraft(attemptedPayload, {
           userId,
           source: 'calendar_import',
         });
-      }
-
-      if (__DEV__) {
-        console.log('[calendar-import] created entity result', created);
       }
 
       const createdEntityId = getCreatedEntityId(created);
@@ -549,11 +510,9 @@ export default function CalendarImportScreen() {
         if (__DEV__) {
           console.warn('[calendar-import] conversion returned no local entity id', {
             type,
-            payload: attemptedPayload,
-            created,
           });
         }
-        setMessage('Saved item returned no id. Check dev logs.');
+        setMessage('Could not save that item right now.');
         return { ok: false };
       }
 
@@ -583,7 +542,6 @@ export default function CalendarImportScreen() {
         console.warn('[calendar-import] conversion failed', {
           type,
           error: error?.message ?? error,
-          payload: attemptedPayload ?? suggestion.payload,
         });
       }
       setMessage('Could not save that item right now.');
@@ -613,9 +571,9 @@ export default function CalendarImportScreen() {
         const result = await saveSuggestedItem(item);
         if (result?.ok) savedCount += 1;
       }
-      const failedCount = itemsToAdd.length - savedCount;
-      if (savedCount > 0 && failedCount > 0) {
-        setMessage(`${savedCount} added. ${failedCount} still need review.`);
+      const remainingCount = itemsToAdd.length - savedCount;
+      if (savedCount > 0 && remainingCount > 0) {
+        setMessage(`${savedCount} added. ${remainingCount} still need review.`);
       } else {
         setMessage(savedCount > 0 ? `${savedCount} item${savedCount === 1 ? '' : 's'} added to DROME.` : 'Nothing was added.');
       }
@@ -788,7 +746,7 @@ export default function CalendarImportScreen() {
                 color={selected ? colors.text : colors.textMuted}
               />
               <Text style={[styles.selectText, { color: colors.textMuted }]}>
-                {selectable ? 'Select for bulk add' : 'Calendar-only review'}
+                {selectable ? 'Select for bulk add' : 'Review only'}
               </Text>
             </Pressable>
             {editingId === itemKey ? (

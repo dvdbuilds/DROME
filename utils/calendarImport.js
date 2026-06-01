@@ -11,51 +11,6 @@ const IMPORT_WINDOW_DAYS = 14;
 const MAX_IMPORT_WINDOW_DAYS = 90;
 const MAX_ITEMS_PER_IMPORT = 80;
 
-function devCalendarLog(step, details = {}) {
-  if (__DEV__) {
-    console.log(`[calendar-import] ${step}`, details);
-  }
-}
-
-function calendarMethodAvailability() {
-  return {
-    isAvailableAsync: typeof Calendar.isAvailableAsync,
-    getCalendarsAsync: typeof Calendar.getCalendarsAsync,
-    getEventsAsync: typeof Calendar.getEventsAsync,
-    requestCalendarPermissionsAsync: typeof Calendar.requestCalendarPermissionsAsync,
-    getCalendarPermissionsAsync: typeof Calendar.getCalendarPermissionsAsync,
-    getRemindersAsync: typeof Calendar.getRemindersAsync,
-    requestRemindersPermissionsAsync: typeof Calendar.requestRemindersPermissionsAsync,
-    getRemindersPermissionsAsync: typeof Calendar.getRemindersPermissionsAsync,
-  };
-}
-
-function summarizeCalendarForDebug(calendar = {}) {
-  return {
-    id: calendar.id ?? null,
-    title: safeString(calendar.title ?? calendar.name, 80) || null,
-    type: calendar.type ?? null,
-    source: calendar.source
-      ? {
-          name: safeString(calendar.source.name, 80) || null,
-          type: calendar.source.type ?? null,
-        }
-      : null,
-    isPrimary: calendar.isPrimary ?? null,
-    allowsModifications: calendar.allowsModifications ?? null,
-  };
-}
-
-function summarizeCalendarItemForDebug(item = {}) {
-  return {
-    id: item.id ?? item.item_id ?? null,
-    title: safeString(item.title, 80) || null,
-    start: item.startDate ?? item.start_at ?? null,
-    end: item.endDate ?? item.end_at ?? null,
-    itemType: item.itemType ?? item.item_type ?? null,
-  };
-}
-
 function stagedKey(userId) {
   return `${STAGED_PREFIX}_${userId}`;
 }
@@ -292,22 +247,12 @@ export async function updateCalendarImportSettings(patch = {}) {
 
 export async function getCalendarImportPermissionStatus() {
   if (Platform.OS === 'web') {
-    devCalendarLog('permission status skipped on web');
     return { ok: false, reason: 'calendar_unavailable', status: 'unavailable' };
   }
 
   try {
-    devCalendarLog('permission status before check', {
-      platform: Platform.OS,
-      methods: calendarMethodAvailability(),
-    });
     const permission = await Calendar.getCalendarPermissionsAsync();
     const status = normalizeStatus(permission?.status);
-    devCalendarLog('permission status after check', {
-      status,
-      granted: status === 'granted',
-      canAskAgain: permission?.canAskAgain ?? null,
-    });
     await updateCalendarImportSettings({ permission_status: status, enabled: status === 'granted' });
     return { ok: true, status, granted: status === 'granted' };
   } catch (error) {
@@ -320,23 +265,13 @@ export async function getCalendarImportPermissionStatus() {
 
 export async function requestCalendarImportPermission() {
   if (Platform.OS === 'web') {
-    devCalendarLog('permission request skipped on web');
     return { ok: false, reason: 'calendar_unavailable', status: 'unavailable' };
   }
 
   try {
     trackEvent('calendar_import_permission_requested');
-    devCalendarLog('permission request starting', {
-      platform: Platform.OS,
-      methods: calendarMethodAvailability(),
-    });
     const permission = await Calendar.requestCalendarPermissionsAsync();
     const status = normalizeStatus(permission?.status);
-    devCalendarLog('permission request finished', {
-      status,
-      granted: status === 'granted',
-      canAskAgain: permission?.canAskAgain ?? null,
-    });
     await updateCalendarImportSettings({ permission_status: status, enabled: status === 'granted' });
     trackEvent(status === 'granted' ? 'calendar_import_permission_granted' : 'calendar_import_permission_denied');
     return { ok: true, status, granted: status === 'granted' };
@@ -363,12 +298,6 @@ export async function getStagedCalendarImports(userId) {
           : item.status ?? 'pending',
     }),
   );
-  devCalendarLog('get staged imports result', {
-    count: staged.length,
-    pendingCount: staged.filter((item) => item.status === 'pending').length,
-    convertedCount: staged.filter((item) => item.status === 'converted').length,
-    keys: staged.map((item) => item.id),
-  });
   return staged;
 }
 
@@ -376,16 +305,11 @@ export async function saveStagedCalendarImports(userId, imports = []) {
   if (!userId) return [];
   const existing = await getStagedCalendarImports(userId);
   const byId = new Map(existing.map((item) => [item.id, item]));
-  const existingConvertedKeys = existing.filter((item) => item.status === 'converted').map((item) => item.id);
-  let insertedCount = 0;
-  let updatedCount = 0;
-  let convertedPreservedCount = 0;
 
   imports.forEach((item) => {
     const itemWithId = ensureCalendarSuggestion({ ...item, id: ensureStagedItemId(item) });
     const existingItem = byId.get(itemWithId.id);
     if (existingItem?.status === 'converted') {
-      convertedPreservedCount += 1;
       byId.set(itemWithId.id, {
         ...existingItem,
         ...itemWithId,
@@ -393,11 +317,6 @@ export async function saveStagedCalendarImports(userId, imports = []) {
         reviewed_at: existingItem.reviewed_at ?? null,
       });
     } else {
-      if (existingItem) {
-        updatedCount += 1;
-      } else {
-        insertedCount += 1;
-      }
       byId.set(itemWithId.id, {
         ...(existingItem ?? {}),
         ...itemWithId,
@@ -408,17 +327,6 @@ export async function saveStagedCalendarImports(userId, imports = []) {
 
   const next = [...byId.values()].sort((a, b) => new Date(a.start_at ?? 0) - new Date(b.start_at ?? 0));
   await writeJson(stagedKey(userId), next);
-  devCalendarLog('staged imports saved', {
-    incomingCount: imports.length,
-    existingCount: existing.length,
-    existingConvertedCount: existingConvertedKeys.length,
-    existingConvertedKeys,
-    insertedCount,
-    updatedCount,
-    convertedPreservedCount,
-    finalCount: next.length,
-    pendingCount: next.filter((item) => item.status === 'pending').length,
-  });
   return next;
 }
 
@@ -449,41 +357,21 @@ export async function removeStagedCalendarImport(userId, itemId) {
 export async function resetCalendarImportTestState(userId) {
   if (!userId) return { ok: false, reason: 'missing_user' };
   await AsyncStorage.removeItem(stagedKey(userId));
-  devCalendarLog('test state reset', { userId: 'current_user' });
   return { ok: true };
 }
 
 async function importDeviceEvents(start, end) {
-  devCalendarLog('event import starting', {
-    start: start?.toISOString?.() ?? start,
-    end: end?.toISOString?.() ?? end,
-    methods: calendarMethodAvailability(),
-  });
   const calendars = await Calendar.getCalendarsAsync(Calendar.EntityTypes.EVENT);
   const readableCalendars = (calendars ?? []).filter((calendar) => calendar?.id);
   const calendarIds = readableCalendars.map((calendar) => calendar.id);
-  devCalendarLog('event calendars returned', {
-    count: readableCalendars.length,
-    calendars: readableCalendars.map(summarizeCalendarForDebug),
-  });
   if (calendarIds.length === 0) return [];
 
   const events = await Calendar.getEventsAsync(calendarIds, start, end);
-  devCalendarLog('events returned', {
-    count: events?.length ?? 0,
-    events: (events ?? []).slice(0, MAX_ITEMS_PER_IMPORT).map(summarizeCalendarItemForDebug),
-  });
   const calendarById = new Map(readableCalendars.map((calendar) => [calendar.id, calendar]));
-  const normalized = (events ?? [])
+  return (events ?? [])
     .slice(0, MAX_ITEMS_PER_IMPORT)
     .map((event) => sanitizeCalendarEvent(event, calendarById.get(event.calendarId)))
     .filter((item) => item.item_id && item.start_at);
-  devCalendarLog('events normalized', {
-    count: normalized.length,
-    keys: normalized.map((item) => item.id),
-    itemTypes: normalized.map((item) => item.itemType),
-  });
-  return normalized;
 }
 
 async function requestReminderImportPermissionIfAvailable() {
@@ -513,10 +401,6 @@ async function requestReminderImportPermissionIfAvailable() {
 async function importDeviceReminders(start, end) {
   const permission = await requestReminderImportPermissionIfAvailable();
   if (!permission.granted) {
-    devCalendarLog('reminder import skipped by permission', {
-      status: permission.status,
-      reason: permission.reason ?? null,
-    });
     return { items: [], status: permission.status, skipped: true };
   }
 
@@ -524,10 +408,6 @@ async function importDeviceReminders(start, end) {
     const calendars = await Calendar.getCalendarsAsync(Calendar.EntityTypes.REMINDER);
     const readableCalendars = (calendars ?? []).filter((calendar) => calendar?.id);
     const calendarIds = readableCalendars.map((calendar) => calendar.id);
-    devCalendarLog('reminder calendars returned', {
-      count: readableCalendars.length,
-      calendars: readableCalendars.map(summarizeCalendarForDebug),
-    });
     if (calendarIds.length === 0) return { items: [], status: 'granted', skipped: false };
 
     const reminders = await Calendar.getRemindersAsync(
@@ -536,16 +416,11 @@ async function importDeviceReminders(start, end) {
       start,
       end,
     );
-    devCalendarLog('reminders returned', { count: reminders?.length ?? 0 });
     const calendarById = new Map(readableCalendars.map((calendar) => [calendar.id, calendar]));
     const items = (reminders ?? [])
       .slice(0, MAX_ITEMS_PER_IMPORT)
       .map((reminder) => sanitizeCalendarReminder(reminder, calendarById.get(reminder.calendarId)))
       .filter((item) => item.item_id && item.start_at);
-    devCalendarLog('reminders normalized', {
-      count: items.length,
-      keys: items.map((item) => item.id),
-    });
 
     return { items, status: 'granted', skipped: false };
   } catch (error) {
@@ -560,30 +435,15 @@ export async function importUpcomingCalendarItems({ userId, days = IMPORT_WINDOW
   if (!userId) return { ok: false, reason: 'missing_user' };
   const daysWindow = Math.max(1, Math.min(MAX_IMPORT_WINDOW_DAYS, Number(days) || IMPORT_WINDOW_DAYS));
 
-  devCalendarLog('import requested', {
-    hasUserId: Boolean(userId),
-    days: daysWindow,
-    platform: Platform.OS,
-    methods: calendarMethodAvailability(),
-  });
   const permission = await getCalendarImportPermissionStatus();
   if (!permission.granted) {
-    devCalendarLog('import blocked by permission', permission);
     return { ok: false, reason: 'permission_needed', staged: await getStagedCalendarImports(userId) };
   }
 
   try {
-    const nativeAvailable =
-      typeof Calendar.isAvailableAsync === 'function' ? await Calendar.isAvailableAsync().catch(() => null) : null;
     const start = new Date();
     const end = new Date();
     end.setDate(end.getDate() + daysWindow);
-    devCalendarLog('import date window', {
-      nativeAvailable,
-      start: start.toISOString(),
-      end: end.toISOString(),
-      daysWindow,
-    });
     const eventItems = await importDeviceEvents(start, end);
     const reminderResult = await importDeviceReminders(start, end);
     // Google Tasks will require a separate Google Tasks API + OAuth integration later.
@@ -591,19 +451,7 @@ export async function importUpcomingCalendarItems({ userId, days = IMPORT_WINDOW
       0,
       MAX_ITEMS_PER_IMPORT,
     );
-    devCalendarLog('items after normalization', {
-      count: sanitized.length,
-      keys: sanitized.map((item) => item.id),
-      itemTypes: sanitized.map((item) => item.itemType),
-    });
     const staged = await saveStagedCalendarImports(userId, sanitized);
-    const stagedAfterSave = await getStagedCalendarImports(userId);
-    devCalendarLog('import staged result', {
-      incomingCount: sanitized.length,
-      returnedStagedCount: staged.length,
-      readBackCount: stagedAfterSave.length,
-      activePendingCount: stagedAfterSave.filter((item) => item.status === 'pending').length,
-    });
     await updateCalendarImportSettings({
       enabled: true,
       permission_status: 'granted',

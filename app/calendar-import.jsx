@@ -14,6 +14,7 @@ import {
   importUpcomingCalendarItems,
   removeStagedCalendarImport,
   requestCalendarImportPermission,
+  resetCalendarImportTestState,
   updateStagedCalendarImport,
 } from '@/utils/calendarImport';
 import { buildCalendarConversionSuggestion } from '@/utils/calendarConversionRules';
@@ -29,8 +30,10 @@ const TYPE_LABELS = {
   social_reminder: 'Social reminder',
   execution_window: 'Work window',
   work_window: 'Work window',
+  ignore: 'No DROME item needed',
 };
 const TYPE_OPTIONS = ['task', 'rhythm', 'reminder', 'social_reminder', 'execution_window'];
+const IMPORT_WINDOW_OPTIONS = [14, 30, 60, 90];
 const ADDABLE_TYPES = new Set([
   'task',
   'rhythm',
@@ -85,11 +88,15 @@ function normalizeDromeType(type) {
 }
 
 function isAddableSuggestion(item) {
-  return isActiveReviewItem(item) && ADDABLE_TYPES.has(normalizeDromeType(item?.suggested_type));
+  return (
+    isActiveReviewItem(item) &&
+    item?.should_create_drome_item !== false &&
+    ADDABLE_TYPES.has(normalizeDromeType(item?.suggested_type))
+  );
 }
 
 function isSelectableReviewItem(item) {
-  return isActiveReviewItem(item);
+  return isAddableSuggestion(item);
 }
 
 function calendarItemKey(item = {}) {
@@ -106,6 +113,8 @@ function calendarItemKey(item = {}) {
 }
 
 function addButtonLabel(item) {
+  const suggestedTitle = suggestedActionTitle(item);
+  if (suggestedTitle) return `Add ${suggestedTitle.slice(0, 44)}`;
   const type = normalizeDromeType(item.suggested_type);
   if (type === 'task') return 'Add as task';
   if (type === 'rhythm') return 'Add as rhythm';
@@ -123,7 +132,19 @@ function actionCopy(item) {
   if (type === 'reminder') return 'DROME will save this as a prep action.';
   if (type === 'social_reminder') return 'DROME will save this as a small social action.';
   if (type === 'execution_window') return 'DROME will save this as a planned action for that window.';
+  if (type === 'ignore') return 'DROME does not think this needs to become an action.';
   return 'DROME will save this as an action.';
+}
+
+function suggestedActionTitle(item) {
+  const suggestion = currentSuggestionForItem(item);
+  const type = normalizeDromeType(suggestion.type);
+  if (type === 'task') return suggestion.payload?.task?.title ?? null;
+  if (type === 'rhythm') return suggestion.payload?.rhythm?.title ?? null;
+  if (type === 'reminder') return suggestion.payload?.reminder?.title ?? null;
+  if (type === 'social_reminder') return suggestion.payload?.social_reminder?.title ?? null;
+  if (type === 'execution_window') return suggestion.payload?.execution_window?.title ?? null;
+  return null;
 }
 
 function itemTypeLabel(itemType) {
@@ -137,6 +158,12 @@ function typeOptionLabel(type) {
   return type.charAt(0).toUpperCase() + type.slice(1);
 }
 
+function suggestionLabel(item = {}) {
+  if (item.calendar_role === 'existing_support') return 'DROME thinks this is prep';
+  if (item.calendar_role === 'generated_support') return 'Generated prep';
+  return TYPE_LABELS[normalizeDromeType(item.suggested_type)] ?? TYPE_LABELS.task;
+}
+
 function payloadKeyForType(type) {
   if (type === 'task') return 'task';
   if (type === 'rhythm') return 'rhythm';
@@ -148,6 +175,14 @@ function payloadKeyForType(type) {
 
 function currentSuggestionForItem(item) {
   const type = normalizeDromeType(item?.suggested_type);
+  if (type === 'ignore') {
+    return {
+      type,
+      confidence: item.suggestion_confidence ?? 'medium',
+      reason: item.suggestion_reason ?? 'saved suggestion',
+      payload: item.suggested_payload ?? {},
+    };
+  }
   const payloadKey = payloadKeyForType(type);
   if (payloadKey && item?.suggested_payload?.[payloadKey]) {
     return {
@@ -280,6 +315,7 @@ export default function CalendarImportScreen() {
   const [convertingIds, setConvertingIds] = useState(() => new Set());
   const convertingIdsRef = useRef(new Set());
   const [isBulkAdding, setIsBulkAdding] = useState(false);
+  const [importWindowDays, setImportWindowDays] = useState(60);
   const [editingId, setEditingId] = useState(null);
   const [editingTitle, setEditingTitle] = useState('');
   const [editingType, setEditingType] = useState(null);
@@ -305,6 +341,13 @@ export default function CalendarImportScreen() {
       getCalendarImportPermissionStatus(),
       getStagedCalendarImports(userId),
     ]);
+    if (__DEV__) {
+      console.log('[calendar-import-ui] staged loaded', {
+        permissionStatus: permission.status ?? 'unknown',
+        stagedCount: staged.length,
+        activeItemsCount: staged.filter(isActiveReviewItem).length,
+      });
+    }
     setPermissionStatus(permission.status ?? 'unknown');
     setItems(staged);
     setSelectedIds((current) => {
@@ -322,6 +365,9 @@ export default function CalendarImportScreen() {
 
   async function startImport() {
     if (!userId || isImporting) return;
+    if (__DEV__) {
+      console.log('[calendar-import-ui] import button pressed', { hasUserId: Boolean(userId) });
+    }
     setIsImporting(true);
     setMessage('');
 
@@ -337,7 +383,18 @@ export default function CalendarImportScreen() {
         return;
       }
 
-      const result = await importUpcomingCalendarItems({ userId, days: 14 });
+      const result = await importUpcomingCalendarItems({ userId, days: importWindowDays });
+      if (__DEV__) {
+        console.log('[calendar-import-ui] import result', {
+          ok: result.ok,
+          reason: result.reason ?? null,
+          importedCount: result.importedCount ?? null,
+          stagedCount: result.stagedCount ?? null,
+          returnedStagedCount: result.staged?.length ?? 0,
+          activeItemsCount: (result.staged ?? []).filter(isActiveReviewItem).length,
+          importWindowDays,
+        });
+      }
       setItems(result.staged ?? []);
       setSelectedIds(new Set());
       if (result.ok) {
@@ -348,6 +405,19 @@ export default function CalendarImportScreen() {
       }
     } finally {
       setIsImporting(false);
+    }
+  }
+
+  async function resetTestState() {
+    if (!__DEV__ || !userId) return;
+    const result = await resetCalendarImportTestState(userId);
+    setSelectedIds(new Set());
+    if (result.ok) {
+      const staged = await getStagedCalendarImports(userId);
+      setItems(staged);
+      setMessage('Calendar import test state cleared.');
+    } else {
+      setMessage('Could not clear calendar import test state right now.');
     }
   }
 
@@ -532,7 +602,7 @@ export default function CalendarImportScreen() {
     if (selectedItems.length === 0 || isBulkAdding) return;
     const itemsToAdd = selectedItems.filter(isAddableSuggestion);
     if (itemsToAdd.length === 0) {
-      setMessage('DROME could not prepare the selected items right now.');
+      setMessage('Choose a DROME type before adding selected items.');
       return;
     }
 
@@ -577,6 +647,36 @@ export default function CalendarImportScreen() {
         <Text style={[styles.bodyText, { color: colors.textMuted }]}>
           DROME reads a small upcoming slice and suggests what might become a task, rhythm, reminder, or work window.
         </Text>
+        <View style={styles.windowBlock}>
+          <Text style={[styles.windowTitle, { color: colors.text }]}>How far ahead should DROME look?</Text>
+          <Text style={[styles.windowCopy, { color: colors.textMuted }]}>
+            Shorter windows are cleaner. Longer windows help with exams and deadlines.
+          </Text>
+          <View style={styles.windowOptions}>
+            {IMPORT_WINDOW_OPTIONS.map((days) => {
+              const selected = importWindowDays === days;
+              return (
+                <Pressable
+                  key={days}
+                  disabled={isImporting}
+                  onPress={() => setImportWindowDays(days)}
+                  style={[
+                    styles.windowOption,
+                    {
+                      borderColor: selected ? colors.text : colors.border,
+                      backgroundColor: selected ? colors.text : colors.background,
+                      opacity: isImporting ? 0.7 : 1,
+                    },
+                  ]}>
+                  <Text style={[styles.windowOptionText, { color: selected ? colors.background : colors.text }]}>
+                    {days} days
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          <Text style={[styles.windowCopy, { color: colors.textMuted }]}>Nothing is saved until you review it.</Text>
+        </View>
         <Pressable
           disabled={isImporting}
           onPress={startImport}
@@ -589,6 +689,14 @@ export default function CalendarImportScreen() {
             </Text>
           )}
         </Pressable>
+        {__DEV__ ? (
+          <Pressable
+            disabled={isImporting}
+            onPress={resetTestState}
+            style={[styles.devButton, { borderColor: colors.border, backgroundColor: colors.background }]}>
+            <Text style={[styles.secondaryButtonText, { color: colors.text }]}>Reset calendar import test state</Text>
+          </Pressable>
+        ) : null}
         {message ? <Text style={[styles.message, { color: colors.textMuted }]}>{message}</Text> : null}
       </View>
 
@@ -654,6 +762,8 @@ export default function CalendarImportScreen() {
           const itemKey = calendarItemKey(item);
           const selected = selectedIds.has(itemKey);
           const converting = convertingIds.has(itemKey);
+          const suggestedTitle = suggestedActionTitle(item);
+          const selectable = isSelectableReviewItem(item);
           return (
           <View key={itemKey} style={[styles.reviewCard, { borderColor: colors.border, backgroundColor: colors.surface }]}>
             <View style={styles.cardTopRow}>
@@ -662,23 +772,23 @@ export default function CalendarImportScreen() {
                   {itemTypeLabel(item.itemType ?? item.item_type)}
                 </Text>
                 <Text style={[styles.typePill, { color: colors.textMuted, borderColor: colors.border }]}>
-                  {TYPE_LABELS[normalizeDromeType(item.suggested_type)] ?? TYPE_LABELS.task}
+                  {suggestionLabel(item)}
                 </Text>
               </View>
               <Text style={[styles.statusText, { color: colors.textMuted }]}>{statusCopy(item.status)}</Text>
             </View>
             <Pressable
-              disabled={!isSelectableReviewItem(item)}
+              disabled={!selectable}
               onPress={() => toggleSelected(item)}
               hitSlop={8}
-              style={styles.selectRow}>
+              style={[styles.selectRow, { opacity: selectable ? 1 : 0.55 }]}>
               <Feather
                 name={selected ? 'check-square' : 'square'}
                 size={18}
                 color={selected ? colors.text : colors.textMuted}
               />
               <Text style={[styles.selectText, { color: colors.textMuted }]}>
-                Select for bulk add
+                {selectable ? 'Select for bulk add' : 'Calendar-only review'}
               </Text>
             </Pressable>
             {editingId === itemKey ? (
@@ -750,6 +860,9 @@ export default function CalendarImportScreen() {
             ) : null}
             {item.suggestion_reason ? (
               <Text style={[styles.itemMeta, { color: colors.textMuted }]}>Reason: {reasonCopy(item.suggestion_reason)}</Text>
+            ) : null}
+            {suggestedTitle ? (
+              <Text style={[styles.itemMeta, { color: colors.textMuted }]}>Suggested: {suggestedTitle}</Text>
             ) : null}
             <Text style={[styles.bodyText, { color: colors.textMuted }]}>
               {actionCopy(item)}
@@ -840,6 +953,38 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 19,
   },
+  windowBlock: {
+    gap: 8,
+    marginTop: 14,
+  },
+  windowTitle: {
+    fontFamily: fonts.monoMedium,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  windowCopy: {
+    fontFamily: fonts.mono,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  windowOptions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  windowOption: {
+    alignItems: 'center',
+    borderRadius: 999,
+    borderWidth: 1,
+    justifyContent: 'center',
+    minHeight: 36,
+    paddingHorizontal: 12,
+  },
+  windowOptionText: {
+    fontFamily: fonts.monoMedium,
+    fontSize: 12,
+    fontWeight: '600',
+  },
   primaryButton: {
     alignItems: 'center',
     borderRadius: 14,
@@ -851,6 +996,15 @@ const styles = StyleSheet.create({
     fontFamily: fonts.monoMedium,
     fontSize: 13,
     fontWeight: '600',
+  },
+  devButton: {
+    alignItems: 'center',
+    borderRadius: 14,
+    borderWidth: 1,
+    justifyContent: 'center',
+    marginTop: 10,
+    minHeight: 42,
+    paddingHorizontal: 10,
   },
   message: {
     fontFamily: fonts.mono,

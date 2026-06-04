@@ -1,5 +1,3 @@
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-
 type Plan = 'free' | 'premium';
 
 type SupabaseLike = {
@@ -47,6 +45,31 @@ function normalizePlan(value: unknown): Plan {
   return value === 'premium' ? 'premium' : 'free';
 }
 
+function getSupabaseProjectRef(supabaseUrl: string | undefined) {
+  try {
+    return new URL(supabaseUrl ?? '').hostname.split('.')[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function getJwtDiagnostics(token: string) {
+  try {
+    const payloadPart = token.split('.')[1];
+    if (!payloadPart) return { expExists: false, expired: null, aud: null };
+    const padded = payloadPart.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(payloadPart.length / 4) * 4, '=');
+    const payload = JSON.parse(atob(padded)) as Record<string, unknown>;
+    const exp = Number(payload.exp);
+    return {
+      expExists: Number.isFinite(exp),
+      expired: Number.isFinite(exp) ? exp * 1000 <= Date.now() : null,
+      aud: typeof payload.aud === 'string' ? payload.aud.slice(0, 80) : null,
+    };
+  } catch {
+    return { expExists: false, expired: null, aud: null };
+  }
+}
+
 export function sanitizeAiText(input: unknown, maxLength = 500) {
   const normalized = String(input ?? '')
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, ' ')
@@ -75,24 +98,84 @@ export function getAiInputRiskFlags(text: string) {
 
 export async function validateAuthenticatedUser(req: Request) {
   const supabaseUrl = Deno.env.get('SUPABASE_URL');
-  const anonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
-  const authorization = req.headers.get('authorization') ?? '';
+  const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+  const anonKey = Deno.env.get('SUPABASE_ANON_KEY');
+  const authValidationKey = serviceRoleKey ?? anonKey;
+  const authHeader = req.headers.get('Authorization') ?? req.headers.get('authorization') ?? '';
+  const hasBearerPrefix = /^Bearer\s+/i.test(authHeader);
+  const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+  const token = bearerMatch?.[1]?.trim() ?? '';
+  const tokenLength = token.length;
+  const tokenLengthBucket =
+    tokenLength === 0 ? 'none' : tokenLength < 100 ? 'short' : tokenLength < 1000 ? 'medium' : 'long';
 
-  if (!supabaseUrl || !anonKey || !authorization) {
+  console.log('[ai-auth-v3] verifier reached', {
+    hasAuthHeader: Boolean(authHeader),
+    hasBearerPrefix,
+    tokenLengthBucket,
+    keyType: serviceRoleKey ? 'service_role' : anonKey ? 'anon' : 'missing',
+  });
+
+  console.log('[ai-auth-v4] verifier reached', {
+    hasAuthHeader: Boolean(authHeader),
+    hasBearerPrefix,
+    tokenLengthBucket,
+    keyType: serviceRoleKey ? 'service_role' : anonKey ? 'anon' : 'missing',
+    jwt: token ? getJwtDiagnostics(token) : { expExists: false, expired: null, aud: null },
+  });
+
+  console.log('[ai-auth-v2] verifier reached', {
+    hasAuthHeader: Boolean(authHeader),
+    hasBearerPrefix,
+  });
+
+  console.log('[ai-auth] request auth header', {
+    projectRef: getSupabaseProjectRef(supabaseUrl),
+    hasAuthHeader: Boolean(authHeader),
+    startsWithBearer: hasBearerPrefix,
+    tokenLengthBucket,
+  });
+
+  if (!supabaseUrl || !authValidationKey || !token) {
+    console.warn('[ai-auth] missing auth input', {
+      hasSupabaseUrl: Boolean(supabaseUrl),
+      hasAuthValidationKey: Boolean(authValidationKey),
+      hasToken: Boolean(token),
+    });
     return { ok: false, reason: 'auth_error', userId: null };
   }
 
   try {
-    const authClient = createClient(supabaseUrl, anonKey, {
-      global: { headers: { authorization } },
-      auth: { persistSession: false, autoRefreshToken: false },
+    const response = await fetch(`${supabaseUrl.replace(/\/$/, '')}/auth/v1/user`, {
+      method: 'GET',
+      headers: {
+        apikey: authValidationKey,
+        Authorization: `Bearer ${token}`,
+      },
     });
-    const { data, error } = await authClient.auth.getUser();
-    if (error || !data?.user?.id) {
+    const payload = await response.json().catch(() => null);
+    const userId = typeof payload?.id === 'string' ? payload.id : null;
+
+    if (!response.ok || !userId) {
+      console.warn('[ai-auth-v4] getUser fetch failed', {
+        status: response.status,
+        message: payload?.msg ?? payload?.message ?? payload?.error_description ?? payload?.error ?? null,
+        hasUser: Boolean(userId),
+      });
+      console.warn('[ai-auth-v3] getUser failed', {
+        hasUser: Boolean(userId),
+        message: payload?.msg ?? payload?.message ?? payload?.error_description ?? payload?.error ?? null,
+        status: response.status,
+      });
       return { ok: false, reason: 'auth_error', userId: null };
     }
-    return { ok: true, reason: null, userId: data.user.id };
-  } catch {
+    console.log('[ai-auth-v4] getUser ok');
+    console.log('[ai-auth-v3] getUser ok');
+    return { ok: true, reason: null, userId };
+  } catch (error) {
+    console.warn('[ai-auth] getUser exception', {
+      message: error instanceof Error ? error.message : 'unknown',
+    });
     return { ok: false, reason: 'auth_error', userId: null };
   }
 }
@@ -156,7 +239,15 @@ export async function checkDailyAiLimit({
       .gte('created_at', startOfTodayIso());
 
     if (error) {
-      return { ok: false, allowed: false, reason: 'usage_unavailable', limit, used: 0, remaining: 0, resetAt };
+      return {
+        ok: false,
+        allowed: false,
+        reason: error.code === '42P01' ? 'missing_usage_table' : 'usage_unavailable',
+        limit,
+        used: 0,
+        remaining: 0,
+        resetAt,
+      };
     }
 
     const used = count ?? 0;

@@ -1,0 +1,8 @@
+[functions.ai-brain-dump]
+verify_jwt = false
+
+[functions.get-breakdown]
+verify_jwt = false
+
+[functions.parse-rhythm]
+verify_jwt = false

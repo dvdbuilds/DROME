@@ -217,7 +217,7 @@ async function getLocalTasks(userId) {
     .filter((item) => !item.deleted_at)
     .map(materializeLocalItem)
     .filter((task) => task?.status === 'active' && !task.deleted_at)
-    .map((task) => ({ ...task, type: 'task', source: 'task' }));
+    .map((task) => ({ ...task, type: 'task', source: task.source ?? 'task' }));
 
   return { allLocalItems, tasks };
 }
@@ -545,7 +545,10 @@ export async function getExecutionQueue(userId, options = {}) {
     );
     const mergedTasks = dedupeByStableId([
       ...(data ?? [])
-        .map((task) => ({ ...(localByRemote.get(task.id) ?? task), type: 'task', source: 'task' }))
+        .map((task) => {
+          const mergedTask = localByRemote.get(task.id) ?? task;
+          return { ...mergedTask, type: 'task', source: mergedTask.source ?? 'task' };
+        })
         .filter((task) => !task.deleted_at && task.status === 'active'),
       ...localTaskState.tasks.filter((task) => !task.remote_id),
     ], { entity: 'tasks' });

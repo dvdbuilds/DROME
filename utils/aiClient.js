@@ -6,12 +6,153 @@ import { sanitizeUserPromptInput } from './aiSecurity';
 import { trackEvent } from './analytics';
 
 const AI_TIMEOUT_MS = 12000;
+const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL;
+const SUPABASE_ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY;
 
 function friendlyReason(error) {
   const message = String(error?.message ?? error ?? '').toLowerCase();
   if (message.includes('timeout')) return 'timeout';
   if (message.includes('network')) return 'network';
   return 'edge_function_unavailable';
+}
+
+async function getEdgeErrorPayload(error) {
+  try {
+    const context = error?.context;
+    if (context && typeof context.json === 'function') {
+      return await context.json();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function normalizeAiFailurePayload(data, fallbackReason = 'ai_unavailable') {
+  const reasonType = data?.error_type ?? data?.reason_type ?? fallbackReason;
+  return {
+    ok: false,
+    reasonType,
+    message: data?.message ?? getFriendlyErrorMessage(reasonType),
+  };
+}
+
+function getClientSupabaseProjectInfo() {
+  try {
+    const url = new URL(SUPABASE_URL ?? '');
+    return {
+      host: url.host,
+      projectRef: url.hostname.split('.')[0] ?? null,
+    };
+  } catch {
+    return {
+      host: null,
+      projectRef: null,
+    };
+  }
+}
+
+async function getAiAuthSession(functionName) {
+  try {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    const hasSession = Boolean(session);
+    const hasAccessToken = Boolean(session?.access_token);
+
+    if (__DEV__) {
+      const project = getClientSupabaseProjectInfo();
+      console.log('[aiClient] auth for edge function', {
+        functionName,
+        supabaseHost: project.host,
+        projectRef: project.projectRef,
+        hasSession,
+        hasAccessToken,
+        usingDirectFetch: true,
+      });
+    }
+
+    if (!hasAccessToken) {
+      return {
+        ok: false,
+        failure: normalizeAiFailurePayload({ error_type: 'auth_error', message: 'Please sign in again.' }),
+      };
+    }
+
+    return {
+      ok: true,
+      accessToken: session.access_token,
+    };
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[aiClient] auth lookup failed for edge function', {
+        functionName,
+        message: error?.message ?? String(error),
+      });
+    }
+    return {
+      ok: false,
+      failure: normalizeAiFailurePayload({ error_type: 'auth_error', message: 'Please sign in again.' }),
+    };
+  }
+}
+
+async function invokeAiFunction(functionName, body) {
+  const auth = await getAiAuthSession(functionName);
+  if (!auth.ok) {
+    return { data: null, error: null, authError: auth.failure };
+  }
+
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+    return {
+      data: null,
+      error: null,
+      authError: normalizeAiFailurePayload({ error_type: 'setup_error', message: 'AI setup issue.' }),
+    };
+  }
+
+  const functionUrl = `${SUPABASE_URL.replace(/\/$/, '')}/functions/v1/${functionName}`;
+  const response = await withTimeout(
+    fetch(functionUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${auth.accessToken}`,
+      },
+      body: JSON.stringify(body),
+    }),
+    AI_TIMEOUT_MS,
+    'ai_timeout',
+  );
+  const data = await response.json().catch(() => null);
+
+  if (__DEV__) {
+    console.log('[aiClient] edge function response', {
+      functionName,
+      usingDirectFetch: true,
+      hasData: Boolean(data),
+      hasError: !response.ok,
+      status: response.status,
+      errorType: data?.error_type ?? data?.reason_type ?? null,
+    });
+  }
+
+  if (!response.ok) {
+    return {
+      data,
+      error: {
+        message: data?.message ?? `Edge Function returned ${response.status}`,
+        context: {
+          status: response.status,
+          json: async () => data,
+        },
+      },
+      authError: null,
+    };
+  }
+
+  return { data, error: null, authError: null };
 }
 
 function normalizeBrainDumpTask(task, index) {
@@ -146,15 +287,18 @@ export async function analyzeBrainDumpWithClaude(text, options = {}) {
       });
     }
 
-    const request = supabase.functions.invoke(functionName, {
-      body: {
+    const invoked = await invokeAiFunction(functionName, {
         text: sanitized.text,
         user_id: options.userId,
         is_premium: options.isPremium === true,
-      },
     });
-
-    const { data, error } = await withTimeout(request, AI_TIMEOUT_MS, 'ai_timeout');
+    if (invoked.authError) {
+      return {
+        ...invoked.authError,
+        tasks: [],
+      };
+    }
+    const { data, error } = invoked;
 
     if (__DEV__) {
       if (__DEV__) console.log('[brain-dump] invoke returned', {
@@ -173,10 +317,18 @@ export async function analyzeBrainDumpWithClaude(text, options = {}) {
     }
 
     if (error) {
+      const payload = await getEdgeErrorPayload(error);
       if (__DEV__) {
-        console.warn('[aiClient] ai-brain-dump function error', error?.message ?? error);
+        console.warn('[aiClient] ai-brain-dump function error', {
+          message: error?.message ?? String(error),
+          errorType: payload?.error_type ?? payload?.reason_type ?? null,
+          status: error?.context?.status ?? null,
+        });
       }
-      throw error;
+      return {
+        ...normalizeAiFailurePayload(payload, friendlyReason(error)),
+        tasks: [],
+      };
     }
 
     if (!data?.ok && data?.success !== true) {
@@ -260,8 +412,7 @@ export async function getBreakdownWithClaude(task, userProfile = {}, options = {
       });
     }
 
-    const request = supabase.functions.invoke('get-breakdown', {
-      body: {
+    const invoked = await invokeAiFunction('get-breakdown', {
         task: {
           id: task?.id,
           title: sanitizedTitle.text,
@@ -294,10 +445,14 @@ export async function getBreakdownWithClaude(task, userProfile = {}, options = {
         force_regenerate: options.forceRegenerate === true,
         task_family: options.taskFamily,
         context_bucket: options.contextBucket,
-      },
     });
-
-    const { data, error } = await withTimeout(request, AI_TIMEOUT_MS, 'ai_timeout');
+    if (invoked.authError) {
+      return {
+        ...invoked.authError,
+        steps: [],
+      };
+    }
+    const { data, error } = invoked;
 
     if (__DEV__) {
       if (__DEV__) console.log('[aiClient] get-breakdown response', {
@@ -309,7 +464,18 @@ export async function getBreakdownWithClaude(task, userProfile = {}, options = {
     }
 
     if (error) {
-      throw error;
+      const payload = await getEdgeErrorPayload(error);
+      if (__DEV__) {
+        console.warn('[aiClient] get-breakdown function error', {
+          message: error?.message ?? String(error),
+          errorType: payload?.error_type ?? payload?.reason_type ?? null,
+          status: error?.context?.status ?? null,
+        });
+      }
+      return {
+        ...normalizeAiFailurePayload(payload, friendlyReason(error)),
+        steps: [],
+      };
     }
 
     if (!data?.ok && data?.success !== true) {
@@ -385,17 +551,17 @@ export async function parseRhythmWithClaude(text, source = 'rhythm_nlp', options
       });
     }
 
-    const request = supabase.functions.invoke('parse-rhythm', {
-      body: {
+    const invoked = await invokeAiFunction('parse-rhythm', {
         text: sanitized.text,
         user_id: options.userId,
         is_premium: options.isPremium === true,
         source,
         detected_segments: detectedSegments,
-      },
     });
-
-    const { data, error } = await withTimeout(request, AI_TIMEOUT_MS, 'ai_timeout');
+    if (invoked.authError) {
+      return invoked.authError;
+    }
+    const { data, error } = invoked;
 
     if (__DEV__) {
       if (__DEV__) console.log('[aiClient] parse-rhythm response', {
@@ -408,7 +574,15 @@ export async function parseRhythmWithClaude(text, source = 'rhythm_nlp', options
     }
 
     if (error) {
-      throw error;
+      const payload = await getEdgeErrorPayload(error);
+      if (__DEV__) {
+        console.warn('[aiClient] parse-rhythm function error', {
+          message: error?.message ?? String(error),
+          errorType: payload?.error_type ?? payload?.reason_type ?? null,
+          status: error?.context?.status ?? null,
+        });
+      }
+      return normalizeAiFailurePayload(payload, friendlyReason(error));
     }
 
     if (!data?.ok && data?.success !== true) {

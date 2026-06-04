@@ -44,7 +44,7 @@ export async function callAnthropicText(options: AnthropicOptions) {
 export async function callAnthropicContent(options: AnthropicContentOptions) {
   const apiKey = Deno.env.get('ANTHROPIC_API_KEY');
   if (!apiKey) {
-    console.error('[anthropic] missing ANTHROPIC_API_KEY');
+    console.error('[anthropic] missing_api_key');
     return { ok: false, text: null, reason: 'missing_api_key' };
   }
 
@@ -63,9 +63,6 @@ export async function callAnthropicContent(options: AnthropicContentOptions) {
   };
 
   async function sendAnthropicRequest(model: string) {
-    console.log('[anthropic] endpoint', ANTHROPIC_MESSAGES_URL);
-    console.log('[anthropic] model', model);
-
     const response = await fetch(ANTHROPIC_MESSAGES_URL, {
       method: 'POST',
       headers: {
@@ -79,8 +76,7 @@ export async function callAnthropicContent(options: AnthropicContentOptions) {
       }),
     });
 
-    console.log('[anthropic] response status', response.status);
-    console.log('[anthropic] response ok', response.ok);
+    console.log('[anthropic] response', { status: response.status, ok: response.ok, model });
 
     return response;
   }

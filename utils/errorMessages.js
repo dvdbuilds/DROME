@@ -6,11 +6,31 @@ export function getFriendlyErrorMessage(codeOrError, fallback = 'Something went 
   const normalized = String(raw ?? 'unknown').toLowerCase();
 
   if (normalized.includes('rate_limited') || normalized.includes('rate limited')) {
-    return "You've reached today's AI limit. DROME used a local fallback.";
+    return "You've reached today's AI limit.";
+  }
+
+  if (
+    normalized.includes('missing_key') ||
+    normalized.includes('missing_api_key') ||
+    normalized.includes('setup_error') ||
+    normalized.includes('usage_unavailable') ||
+    normalized.includes('server_config') ||
+    normalized.includes('missing_table')
+  ) {
+    return 'AI setup issue.';
   }
 
   if (normalized.includes('invalid_input') || normalized.includes('invalid input')) {
     return 'Try writing that as one clear action.';
+  }
+
+  if (
+    normalized.includes('anthropic') ||
+    normalized.includes('provider') ||
+    normalized.includes('downstream') ||
+    normalized.includes('ai_unavailable')
+  ) {
+    return 'AI is unavailable right now.';
   }
 
   if (normalized.includes('network') || normalized.includes('offline') || normalized.includes('internet')) {

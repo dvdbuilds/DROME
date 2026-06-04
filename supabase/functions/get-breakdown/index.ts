@@ -366,12 +366,11 @@ Return JSON only.`;
 }
 
 Deno.serve(async (req) => {
-  console.log('[get-breakdown] invoked');
-  console.log('[get-breakdown] method', req.method);
-  console.log('[get-breakdown] anthropic key exists', Boolean(Deno.env.get('ANTHROPIC_API_KEY')));
+  console.log('[ai-function-v3] get-breakdown live');
+  console.log('[ai-function-v2] get-breakdown live');
+  console.log('[get-breakdown] invoked', { method: req.method });
 
   if (req.method === 'OPTIONS') {
-    console.log('[get-breakdown] handling OPTIONS');
     return new Response('ok', { headers: CORS_HEADERS });
   }
 
@@ -381,10 +380,10 @@ Deno.serve(async (req) => {
 
   try {
     const body = await req.json().catch(() => null);
-    console.log('[get-breakdown] body parsed', Boolean(body));
 
     const auth = await validateAuthenticatedUser(req);
     if (!auth.ok || !auth.userId) {
+      console.warn('[get-breakdown] auth failed');
       return errorResponse('auth_error', 'Please sign in again.', 401);
     }
 
@@ -408,12 +407,12 @@ Deno.serve(async (req) => {
       : [];
     const forceRegenerate = body?.force_regenerate === true;
     const promptVersion = String(body?.prompt_version ?? BREAKDOWN_PROMPT_VERSION);
-    console.log('[get-breakdown] task title exists', Boolean(task?.title));
-    console.log('[get-breakdown] user_id exists', Boolean(userId));
-    console.log('[get-breakdown] variant_type', variantType);
-    console.log('[get-breakdown] prompt_version', promptVersion);
-    console.log('[get-breakdown] excluded_variant_count', excludeVariantIds.length);
-    console.log('[get-breakdown] force_regenerate', forceRegenerate);
+    console.log('[get-breakdown] request validated', {
+      variantType,
+      promptVersion,
+      excludedVariantCount: excludeVariantIds.length,
+      forceRegenerate,
+    });
 
     if (!task?.title) {
       return errorResponse('invalid_body', 'Add a task first.', 400);
@@ -426,13 +425,12 @@ Deno.serve(async (req) => {
     const supabaseUrl = Deno.env.get('SUPABASE_URL');
     const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
     const supabase = supabaseUrl && serviceRoleKey ? createClient(supabaseUrl, serviceRoleKey) : null;
-    console.log('[get-breakdown] supabase service client exists', Boolean(supabase));
     if (!supabase) {
-      return errorResponse('ai_unavailable', 'AI breakdown is unavailable right now.', 503);
+      console.error('[get-breakdown] setup error', { missingServiceClient: true });
+      return errorResponse('setup_error', 'AI setup issue.', 503);
     }
 
     const plan = await getVerifiedAiPlan(userId, supabase);
-    console.log('[get-breakdown] verified plan', plan);
 
     const rateLimit = await checkDailyAiLimit({
       userId,
@@ -441,17 +439,17 @@ Deno.serve(async (req) => {
       plan,
     });
     console.log('[get-breakdown] rate limit result', {
-      user_id_exists: Boolean(userId),
       request_type: REQUEST_TYPE,
       plan,
       selected_limit: rateLimit.limit,
       current_count_today: rateLimit.used,
       remaining: rateLimit.remaining,
       allowed: rateLimit.allowed,
+      reason: rateLimit.reason,
     });
 
     if (!rateLimit.ok) {
-      return errorResponse('ai_unavailable', 'AI breakdown is unavailable right now.', 503);
+      return errorResponse('setup_error', 'AI setup issue.', 503, { setup_reason: rateLimit.reason });
     }
 
     if (!rateLimit.allowed) {
@@ -469,7 +467,6 @@ Deno.serve(async (req) => {
       riskFlags: inputValidation.sanitized.riskFlags,
     });
 
-    console.log('[get-breakdown] calling Anthropic');
     const result = await callAnthropicText({
       model: getAnthropicModel('fast'),
       system: SYSTEM_PROMPT,
@@ -478,24 +475,22 @@ Deno.serve(async (req) => {
       temperature: 0.15,
     });
 
-    console.log('[get-breakdown] Anthropic result ok', result.ok);
-    console.log('[get-breakdown] Anthropic result reason', result.reason);
+    console.log('[get-breakdown] Anthropic result', { ok: result.ok, reason: result.reason });
 
     if (!result.ok || !result.text) {
       return errorResponse(
         result.reason === 'missing_api_key' ? 'missing_key' : 'anthropic_error',
-        'AI breakdown is unavailable right now.',
+        result.reason === 'missing_api_key' ? 'AI setup issue.' : 'AI is unavailable right now.',
         502,
       );
     }
 
     try {
       const parsed = await parseClaudeJson(result.text, task, userProfile);
-      console.log('[get-breakdown] JSON parse succeeded');
-      console.log('[get-breakdown] step_count', parsed.steps.length);
+      console.log('[get-breakdown] planned count', { stepCount: parsed.steps.length });
 
       if (parsed.steps.length < 3) {
-        return errorResponse('invalid_json', 'AI breakdown is unavailable right now.', 502);
+        return errorResponse('invalid_json', 'AI is unavailable right now.', 502);
       }
 
       return jsonResponse({
@@ -506,8 +501,8 @@ Deno.serve(async (req) => {
         ...parsed,
       });
     } catch {
-      console.log('[get-breakdown] JSON parse failed');
-      return errorResponse('invalid_json', 'AI breakdown is unavailable right now.', 502);
+      console.warn('[get-breakdown] JSON parse failed');
+      return errorResponse('invalid_json', 'AI is unavailable right now.', 502);
     }
   } catch (error) {
     console.error('[get-breakdown] safe failure', error instanceof Error ? error.message : 'unknown');

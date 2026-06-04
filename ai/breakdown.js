@@ -964,6 +964,8 @@ export async function getBreakdown(
     fallbackMessage:
       aiFailureReason === 'rate_limited'
         ? "You've reached today's AI limit. DROME used a local fallback."
+        : ['missing_key', 'missing_api_key', 'setup_error', 'usage_unavailable', 'missing_usage_table'].includes(aiFailureReason)
+          ? 'AI setup issue. DROME made a simple starter breakdown.'
         : variantType === BREAKDOWN_VARIANTS.default
         ? getAiUnavailableBreakdownMessage()
         : "I couldn't generate another version right now.",

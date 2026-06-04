@@ -277,13 +277,12 @@ function logExecutionQueueDebug({
   const selectedTiming = selected?.type === 'rhythm_instance' || selected?.type === 'rhythm'
     ? selected.timing ?? getRhythmTimingState(selected)
     : null;
-  if (__DEV__) console.log('[home] execution queue:', {
+  if (__DEV__) console.log('[home] execution queue summary', {
     localTaskCount,
     localRhythmCount,
     generatedRhythmInstanceCount: rhythmInstanceCount,
     finalExecutionQueueCount: finalQueue.length,
     selectedItemType: selected?.type ?? null,
-    selectedItemTitle: selected?.title ?? null,
     selectedScore: selected ? scoreTask(selected, session?.profile, session) : null,
     selectedReason: selectedTiming?.reason ?? null,
   });
@@ -311,20 +310,6 @@ function scoreTask(task, userProfile, session) {
       score += 3.25;
     }
 
-    if (__DEV__) {
-      if (__DEV__) console.log('[queue] rhythm score:', {
-        title: task.title,
-        frequency: task.frequency,
-        fixed_days: task.fixed_days,
-        preferred_days: task.preferred_days,
-        preferred_time: task.preferred_time,
-        scheduled_time: task.scheduled_time,
-        next_due_at: task.next_due_at,
-        timingState: timing.state,
-        score,
-        reason: timing.reason,
-      });
-    }
   }
 
   score += getDurationFitScore(task, {

@@ -75,8 +75,8 @@ export function dedupeRhythmsById(rhythms = []) {
     rhythmCanonicalIds(merged).forEach((key) => keyToIndex.set(key, existingIndex));
   }
 
-  if (__DEV__) {
-    if (__DEV__) console.log('[dedupe] rhythms input/output/removed counts', {
+  if (__DEV__ && removed > 0) {
+    console.log('[dedupe] rhythms removed duplicate count', {
       input: rhythms.length,
       output: kept.length,
       removed,
@@ -111,7 +111,7 @@ export function dedupeByStableId(items = [], { entity = 'items' } = {}) {
   }
 
   if (__DEV__ && removed > 0) {
-    if (__DEV__) console.log(`[dedupe] removed duplicate ${entity} count`, removed);
+    console.log(`[dedupe] removed duplicate ${entity} count`, removed);
   }
 
   return kept;

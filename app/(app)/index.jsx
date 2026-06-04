@@ -341,15 +341,6 @@ export default function HomeScreen() {
     : null;
 
   useEffect(() => {
-    if (__DEV__) {
-      if (__DEV__) console.log('[home] activeTasks:', activeTasks);
-      if (__DEV__) console.log('[home] currentTask:', currentTask);
-      if (__DEV__) console.log('[home] previewTasks:', previewTasks);
-      if (__DEV__) console.log('[home] remainingCount:', remainingCount);
-    }
-  }, [activeTasks, currentTask, previewTasks, remainingCount]);
-
-  useEffect(() => {
     if (!user?.id) return;
     void restoreRecentWorkPeriods(user.id);
     void trackWorkActivity('app_opened', { userId: user.id });
@@ -439,14 +430,17 @@ export default function HomeScreen() {
       ]);
       const nextMomentumState = await getMomentumState();
 
+      const executableItems = await mergeDueRhythmItems(tasks);
       if (__DEV__) {
-        if (__DEV__) console.log('[home] fetched task count:', tasks.length);
-        if (__DEV__) console.log('[home] selected item:', {
-          type: tasks[0]?.type ?? null,
-          title: tasks[0]?.title ?? null,
+        const selectedItem = executableItems[0] ?? null;
+        console.log('[home] queue loaded', {
+          fetchedTaskCount: tasks.length,
+          executableItemCount: executableItems.length,
+          selectedItemType: selectedItem?.type ?? selectedItem?.source ?? 'task',
+          selectedHasDueDate: Boolean(selectedItem?.due_date),
+          selectedPreferredTime: selectedItem?.preferred_time ?? null,
         });
       }
-      const executableItems = await mergeDueRhythmItems(tasks);
       setQueue(executableItems);
       const effectiveSessionState = {
         ...nextSessionState,
@@ -470,10 +464,7 @@ export default function HomeScreen() {
       setSkippedTaskId((id) => (executableItems.some((task) => task.id === id) ? id : null));
       return { tasks: executableItems, session: effectiveSessionState };
     } catch (error) {
-      if (__DEV__) {
-        if (__DEV__) console.log('[home] fetch error:', error?.message ?? error);
-        console.warn('[home] queue load failed:', error?.message ?? error);
-      }
+      console.warn('[home] queue load failed:', error?.message ?? error);
       setErrorMessage('Could not load your queue. Try again in a moment.');
       return { tasks: [], session: null };
     } finally {
@@ -495,9 +486,6 @@ export default function HomeScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      if (__DEV__) {
-        if (__DEV__) console.log('Home focused, refetching tasks');
-      }
       void loadQueue();
     }, [loadQueue]),
   );

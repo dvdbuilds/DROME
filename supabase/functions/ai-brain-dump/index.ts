@@ -393,6 +393,7 @@ Deno.serve(async (req) => {
       remaining: rateLimit.remaining,
       allowed: rateLimit.allowed,
       reason: rateLimit.reason,
+      resetAt: rateLimit.resetAt,
     });
     if (!rateLimit.ok) {
       return errorResponse('setup_error', 'AI setup issue.', 503, { setup_reason: rateLimit.reason });
@@ -409,7 +410,7 @@ Deno.serve(async (req) => {
         },
       );
     }
-    await recordAiUsage({
+    const usageRecord = await recordAiUsage({
       userId,
       supabase,
       feature: REQUEST_TYPE,
@@ -417,6 +418,15 @@ Deno.serve(async (req) => {
       inputChars: inputValidation.sanitized.inputChars,
       riskFlags: inputValidation.sanitized.riskFlags,
     });
+    console.log('[ai-brain-dump] usage record result', {
+      request_type: REQUEST_TYPE,
+      plan,
+      ok: usageRecord.ok,
+      reason: usageRecord.reason,
+    });
+    if (!usageRecord.ok) {
+      return errorResponse('setup_error', 'AI setup issue.', 503, { setup_reason: usageRecord.reason });
+    }
 
     const prompt = `Extract clean atomic tasks and recurring rhythms from this brain dump.
 

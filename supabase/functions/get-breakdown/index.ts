@@ -446,6 +446,7 @@ Deno.serve(async (req) => {
       remaining: rateLimit.remaining,
       allowed: rateLimit.allowed,
       reason: rateLimit.reason,
+      resetAt: rateLimit.resetAt,
     });
 
     if (!rateLimit.ok) {
@@ -458,7 +459,7 @@ Deno.serve(async (req) => {
         reset_at: rateLimit.resetAt,
       });
     }
-    await recordAiUsage({
+    const usageRecord = await recordAiUsage({
       userId,
       supabase,
       feature: REQUEST_TYPE,
@@ -466,6 +467,15 @@ Deno.serve(async (req) => {
       inputChars: inputValidation.sanitized.inputChars,
       riskFlags: inputValidation.sanitized.riskFlags,
     });
+    console.log('[get-breakdown] usage record result', {
+      request_type: REQUEST_TYPE,
+      plan,
+      ok: usageRecord.ok,
+      reason: usageRecord.reason,
+    });
+    if (!usageRecord.ok) {
+      return errorResponse('setup_error', 'AI setup issue.', 503, { setup_reason: usageRecord.reason });
+    }
 
     const result = await callAnthropicText({
       model: getAnthropicModel('fast'),

@@ -292,7 +292,9 @@ export async function recordAiUsage({
       output_chars: outputChars ?? null,
       risk_flags: riskFlags.slice(0, 12),
     });
-    return error ? { ok: false, reason: 'insert_failed' } : { ok: true, reason: null };
+    return error
+      ? { ok: false, reason: error.code === '42P01' ? 'missing_usage_table' : 'insert_failed' }
+      : { ok: true, reason: null };
   } catch {
     return { ok: false, reason: 'insert_failed' };
   }

@@ -157,6 +157,32 @@ function safeTaskTitle(task = {}) {
   return title.length > 72 ? `${title.slice(0, 69).trim()}...` : title;
 }
 
+function nearbyPlaceLabel(opportunity = {}) {
+  if (opportunity.placeName) {
+    return String(opportunity.placeName).trim().slice(0, 80);
+  }
+  const type = String(opportunity.placeType ?? '').replace(/[_-]+/g, ' ').trim();
+  if (type) return type;
+  switch (opportunity.category) {
+    case 'groceries':
+      return 'a grocery store';
+    case 'pharmacy':
+      return 'a pharmacy';
+    case 'gym':
+      return 'a gym';
+    case 'library':
+      return 'a library';
+    case 'bank':
+      return 'a bank or ATM';
+    case 'campus':
+      return 'a study spot';
+    case 'auto':
+      return 'a useful car stop';
+    default:
+      return 'a useful place';
+  }
+}
+
 function isInactiveTask(task = {}) {
   const status = String(task.status ?? task.data?.status ?? '').trim().toLowerCase();
   return (
@@ -567,17 +593,15 @@ export async function sendNearbyReminderForCandidate({ candidate, opportunity } 
     return result('throttled');
   }
 
-  const taskTitle = safeTaskTitle(candidate.task);
+  const rawTaskTitle = getTaskText(candidate.task);
+  const taskTitle = rawTaskTitle ? safeTaskTitle(candidate.task) : 'DROME reminder';
+  const placeLabel = nearbyPlaceLabel(opportunity);
   const actionability = candidate.actionability ?? getTaskActionability(candidate.task ?? {});
-  const title = actionability.isActionable
-    ? opportunity.placeName
-      ? `You're near a good place for: ${taskTitle}`
-      : `Nearby opportunity: ${taskTitle}`
-    : 'Make this easier to act on';
+  const title = actionability.isActionable ? taskTitle : rawTaskTitle ? taskTitle : 'DROME reminder';
   const body = actionability.isActionable
-    ? opportunity.placeName
-      ? `This might be easier to do near ${opportunity.placeName}.`
-      : 'Good moment for this errand.'
+    ? rawTaskTitle
+      ? `You're near ${placeLabel}. This is possible now.`
+      : 'Something nearby may be possible now.'
     : actionability.prompt ?? 'Open DROME and choose one small next action.';
   const sendResult = await scheduleLocalNotification({
     title,
@@ -587,6 +611,11 @@ export async function sendNearbyReminderForCandidate({ candidate, opportunity } 
       type: 'nearby_reminder',
       category,
       task_id: candidate.taskId,
+      itemId: candidate.taskId,
+      itemType: 'task',
+      source: 'nearby',
+      itemSource: candidate.task?.source ?? candidate.task?.data?.source ?? null,
+      title_snapshot: rawTaskTitle ? taskTitle : null,
       route: '/(app)',
     },
   });

@@ -6,6 +6,8 @@ import { getBehavioralProfile, getBehavioralProfileSummary } from './behavioralP
 import {
   areRhythmRemindersEnabled,
   areTaskRemindersEnabled,
+  buildRhythmNotificationContent,
+  buildTaskNotificationContent,
   cancelNotification,
   getReminderPreferences,
   scheduleLocalNotification,
@@ -353,46 +355,33 @@ function buildTaskReminderCopy(task = {}, context = {}) {
   const actionability = context.actionability ?? getTaskActionability(task);
   if (!actionability.isActionable) {
     return {
-      title: 'Make it actionable',
-      body: actionability.prompt ?? 'Open DROME and choose one small next action.',
+      title,
+      body: actionability.prompt ?? 'Make it a clear next step before adding pressure to it.',
     };
   }
   if (context.dueSoon) {
-    return {
-      title: `Still worth doing: ${title}`,
-      body: 'Open DROME and take the smallest next step.',
-    };
+    return buildTaskNotificationContent(task);
   }
   if (hasClearNextAction(task)) {
     return {
-      title: `Small next step: ${title}`,
+      title,
       body: 'Good moment to move it forward.',
     };
   }
   if (context.profileWindow) {
     return {
-      title: `Your window is open: ${title}`,
+      title,
       body: 'Good moment to start.',
     };
   }
   return {
-    title: `Good moment to start: ${title}`,
-    body: 'Open DROME and take the smallest next step.',
+    title,
+    body: 'This is a good time to start before it becomes urgent.',
   };
 }
 
 function buildRhythmReminderCopy(rhythm = {}, context = {}) {
-  const title = safeTitle(rhythm.title ?? rhythm.data?.title, 'your rhythm');
-  if (context.isDue) {
-    return {
-      title: `Your rhythm is ready: ${title}`,
-      body: 'Good moment to keep it moving.',
-    };
-  }
-  return {
-    title: 'Rhythm check-in',
-    body: `Good time for ${title}?`,
-  };
+  return buildRhythmNotificationContent(rhythm, context);
 }
 
 export function scoreSmartTaskReminderCandidate(task = {}, options = {}) {
@@ -553,6 +542,11 @@ export async function scheduleSmartTaskReminder(task = {}, options = {}) {
     data: {
       type: 'task_reminder',
       task_id: itemId,
+      itemId,
+      itemType: 'task',
+      source: 'smart_reminder',
+      itemSource: task.source ?? task.data?.source ?? null,
+      title_snapshot: copy.title,
       reminder_key: key,
       route: '/(app)',
     },
@@ -608,6 +602,11 @@ export async function scheduleSmartRhythmReminder(rhythm = {}, options = {}) {
     data: {
       type: 'rhythm_reminder',
       rhythm_id: itemId,
+      itemId,
+      itemType: 'rhythm',
+      source: 'smart_reminder',
+      itemSource: rhythm.source ?? rhythm.data?.source ?? null,
+      title_snapshot: copy.title,
       reminder_key: key,
       route: '/(app)/rhythms',
     },

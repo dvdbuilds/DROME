@@ -267,6 +267,118 @@ function dateFromRhythmTiming(rhythm = {}, fallbackPreferredTime = null) {
   return preferredHour == null ? null : nextDateForHour(preferredHour);
 }
 
+function cleanNotificationTitle(value, fallback = 'DROME reminder') {
+  const title = String(value ?? '').replace(/\s+/g, ' ').trim();
+  if (!title) return fallback;
+  return title.length > 72 ? `${title.slice(0, 69).trim()}...` : title;
+}
+
+function taskIdForNotification(task = {}) {
+  return task.id ?? task.remote_id ?? task.local_id ?? task.data?.id ?? task.data?.local_id ?? null;
+}
+
+function rhythmIdForNotification(rhythm = {}) {
+  return rhythm.id ?? rhythm.remote_id ?? rhythm.local_id ?? rhythm.data?.id ?? rhythm.data?.local_id ?? null;
+}
+
+function parseTaskDate(value) {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function formatTimeForNotification(value) {
+  const parsed = parseTimeParts(value);
+  if (!parsed) return null;
+  const date = new Date();
+  date.setHours(parsed.hour, parsed.minute, 0, 0);
+  return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+function dayLabelForNotification(date) {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) return null;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const target = new Date(date);
+  target.setHours(0, 0, 0, 0);
+  const diffDays = Math.round((target.getTime() - today.getTime()) / (24 * 60 * 60 * 1000));
+  if (diffDays === 0) return 'today';
+  if (diffDays === 1) return 'tomorrow';
+  return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+function startsLikeEvent(title) {
+  return /\b(exam|test|quiz|class|lecture|meeting|interview|appointment|work|shift|presentation)\b/i.test(
+    title ?? '',
+  );
+}
+
+function isPrepForExam(title) {
+  return /\b(study|prep|prepare|review)\b/i.test(title ?? '') && /\b(exam|test|quiz)\b/i.test(title ?? '');
+}
+
+function prepAnchorFromTitle(title) {
+  const match = String(title ?? '').match(/^(?:prep|prepare|study|review)\s+for\s+(.+)$/i);
+  return match?.[1] ? cleanNotificationTitle(match[1]) : null;
+}
+
+export function buildTaskNotificationContent(task = {}, context = {}) {
+  const title = cleanNotificationTitle(task.title ?? task.data?.title);
+  const dueDate = parseTaskDate(task.due_date ?? task.data?.due_date);
+  const dueTime = formatTimeForNotification(task.due_time ?? task.data?.due_time);
+  const dayLabel = dueDate ? dayLabelForNotification(dueDate) : null;
+  const prepAnchor = context.anchorTitle ? cleanNotificationTitle(context.anchorTitle) : prepAnchorFromTitle(title);
+
+  if (context.reason === 'planned_prep') {
+    return {
+      title,
+      body: prepAnchor ? `You planned this before ${prepAnchor}.` : 'Good time to make progress on this.',
+    };
+  }
+
+  if (prepAnchor) {
+    return {
+      title,
+      body: `You planned this before ${prepAnchor}.`,
+    };
+  }
+
+  if (isPrepForExam(title)) {
+    return {
+      title,
+      body: 'Good time to make progress before the exam.',
+    };
+  }
+
+  if (dueDate && dueTime) {
+    const verb = startsLikeEvent(title) ? 'Starts' : 'Due';
+    return {
+      title,
+      body: `${verb} ${dayLabel ?? 'soon'} at ${dueTime}.`,
+    };
+  }
+
+  if (dueDate) {
+    return {
+      title,
+      body: `Due ${dayLabel ?? 'soon'}.`,
+    };
+  }
+
+  return {
+    title,
+    body: context.body ?? 'This is a good time to start before it becomes urgent.',
+  };
+}
+
+export function buildRhythmNotificationContent(rhythm = {}, context = {}) {
+  const title = cleanNotificationTitle(rhythm.title ?? rhythm.data?.title, 'Your rhythm');
+  return {
+    title,
+    body: context.isDue ? 'Your rhythm is ready.' : 'Good moment to keep it moving.',
+  };
+}
+
 function notificationKey(prefix, entity) {
   const id = entity?.id ?? entity?.remote_id ?? entity?.local_id ?? null;
   return id ? `${prefix}:${id}` : null;
@@ -796,32 +908,32 @@ export function generateNudgeCopy(
   isPremium = false,
   hour = new Date().getHours(),
 ) {
-  const title = task?.title ?? 'One small thing';
+  const title = cleanNotificationTitle(task?.title, 'DROME reminder');
 
   if (!isPremium) {
     return {
-      title: 'DROME',
-      body: `${title} is waiting.`,
+      title,
+      body: 'Good moment to start.',
     };
   }
 
   if (isPeakHour(userProfile, hour) && (task?.skip_count ?? 0) >= 3) {
     return {
-      title: 'DROME',
-      body: 'Your best hour. Good time to handle this?',
+      title,
+      body: 'Your window is open. Good moment to take one small step.',
     };
   }
 
   if (hour >= 22) {
     return {
-      title: 'DROME',
-      body: 'Still up? One small thing before you sleep.',
+      title,
+      body: 'Small next step before you wind down.',
     };
   }
 
   return {
-    title: 'DROME',
-    body: `${title} is still there.`,
+    title,
+    body: 'This is a good time to start before it becomes urgent.',
   };
 }
 
@@ -866,14 +978,21 @@ export async function scheduleRhythmReminder(rhythm = {}) {
     return reasonResult('missing_time');
   }
 
+  const rhythmId = rhythmIdForNotification(rhythm);
+  const copy = buildRhythmNotificationContent(rhythm);
   return scheduleEntityReminder({
     entity: rhythm,
     keyPrefix: 'rhythm',
     date,
-    title: 'Rhythm check-in',
-    body: 'Good time to keep your rhythm?',
+    title: copy.title,
+    body: copy.body,
     data: {
-      rhythm_id: rhythm.id ?? rhythm.remote_id ?? rhythm.local_id ?? null,
+      rhythm_id: rhythmId,
+      itemId: rhythmId,
+      itemType: 'rhythm',
+      source: 'rhythm_reminder',
+      itemSource: rhythm.source ?? rhythm.data?.source ?? null,
+      title_snapshot: copy.title,
       route: '/(app)/rhythms',
     },
   });
@@ -890,14 +1009,21 @@ export async function scheduleTaskReminder(task = {}) {
     return reasonResult('missing_time');
   }
 
+  const taskId = taskIdForNotification(task);
+  const copy = buildTaskNotificationContent(task);
   return scheduleEntityReminder({
     entity: task,
     keyPrefix: 'task',
     date,
-    title: 'DROME reminder',
-    body: 'Good time to handle this?',
+    title: copy.title,
+    body: copy.body,
     data: {
-      task_id: task.id ?? task.remote_id ?? task.local_id ?? null,
+      task_id: taskId,
+      itemId: taskId,
+      itemType: 'task',
+      source: 'due_task',
+      itemSource: task.source ?? task.data?.source ?? null,
+      title_snapshot: copy.title,
       route: '/(app)',
     },
   });
@@ -1072,7 +1198,7 @@ export function initNotificationListeners(router) {
             ? 'later'
             : actionIdentifier === DROME_NOTIFICATION_ACTIONS.open
               ? 'open'
-              : actionIdentifier === Notifications.DISMISSED_ACTION_IDENTIFIER
+              : actionIdentifier === 'expo.modules.notifications.actions.DISMISSED'
                 ? 'dismissed'
                 : 'default';
 

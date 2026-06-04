@@ -613,6 +613,7 @@ export async function createRhythm(userId, rhythmData) {
     ...rhythmFields,
     user_id: userId,
     status: 'active',
+    created_at: rhythmFields.created_at ?? new Date().toISOString(),
     scheduling_style: rhythmFields.scheduling_style ?? 'fixed',
     target_frequency_count: rhythmFields.target_frequency_count ?? 1,
     preferred_time: rhythmFields.preferred_time ?? 'anytime',
@@ -625,7 +626,7 @@ export async function createRhythm(userId, rhythmData) {
 
   const local = await saveLocalItem(LOCAL_COLLECTIONS.rhythms, userId, payload, { prefix: 'rhythm' });
   if (__DEV__) {
-    if (__DEV__) console.log('[sync] rhythm local save success', {
+    console.log('[sync] rhythm local save success', {
       hasUserId: Boolean(userId),
       source: payload.source ?? null,
       localId: Boolean(local.local_id),
@@ -639,7 +640,7 @@ export async function createRhythm(userId, rhythmData) {
     payload,
   });
   if (__DEV__) {
-    if (__DEV__) console.log('[sync] rhythm create queued', {
+    console.log('[sync] rhythm create queued', {
       source: payload.source ?? null,
       localId: Boolean(local.local_id),
     });

@@ -47,6 +47,12 @@ function createId() {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+function shortSyncId(value) {
+  if (!value) return null;
+  const text = String(value);
+  return text.length <= 12 ? text : `${text.slice(0, 8)}...${text.slice(-4)}`;
+}
+
 function isOnlineState(state) {
   return Boolean(state?.isConnected && state?.isInternetReachable !== false);
 }
@@ -457,7 +463,10 @@ async function processRemoteCreate(operation) {
   if (!payload.id && local.remote_id) {
     payload.id = local.remote_id;
   }
-  if (operation.entity === 'task' && !payload.id) {
+  if (!payload.created_at && local.created_at) {
+    payload.created_at = local.created_at;
+  }
+  if ((operation.entity === 'task' || operation.entity === 'rhythm') && !payload.id) {
     payload.id = createId();
     await updateSyncOperation(operation.id, {
       payload: { ...(operation.payload ?? {}), id: payload.id },
@@ -493,8 +502,10 @@ async function processRemoteCreate(operation) {
   }
 
   if (__DEV__ && operation.entity === 'task') {
-    if (__DEV__) console.log('[task-sync] processing queued create_task id', payload.id ?? local.remote_id ?? operation.remote_id ?? null);
-    if (__DEV__) console.log('[task-sync] immediate remote upsert start id', payload.id ?? null);
+    console.log('[task-sync] create upsert start', {
+      id: shortSyncId(payload.id ?? local.remote_id ?? operation.remote_id),
+      hasPayloadId: Boolean(payload.id),
+    });
   }
 
   const { data, error } = await insertWithOptionalColumnRetry(table, payload);
@@ -518,7 +529,9 @@ async function processRemoteCreate(operation) {
   await markLocalSynced(collectionKey, local.local_id, data.id, data);
   if (__DEV__) {
     if (operation.entity === 'task') {
-      if (__DEV__) console.log('[task-sync] immediate remote upsert success id', data.id);
+      console.log('[task-sync] immediate remote upsert success', {
+        id: shortSyncId(data.id),
+      });
     }
     if (__DEV__) console.log(`[sync] ${operation.entity} upsert success`, {
       source: payload.source ?? null,
@@ -1000,9 +1013,6 @@ export async function restoreCloudData(userId) {
   if (!userId) return { ok: false, message: 'Missing user id.' };
 
   try {
-    if (__DEV__) {
-      if (__DEV__) console.log('[sync] user id', userId);
-    }
     const [tasks, rhythms] = await Promise.all([
       restoreCollectionFromSupabase({
         userId,
@@ -1019,13 +1029,15 @@ export async function restoreCloudData(userId) {
     ]);
 
     if (__DEV__) {
-      if (__DEV__) console.log('[sync] local task count', tasks.localCount);
-      if (__DEV__) console.log('[sync] remote task count', tasks.remoteCount);
-      if (__DEV__) console.log('[sync] local rhythm count', rhythms.localCount);
-      if (__DEV__) console.log('[sync] remote rhythm count', rhythms.remoteCount);
-      if (__DEV__) console.log('[sync] restored tasks count', tasks.restored);
-      if (__DEV__) console.log('[sync] restored rhythms count', rhythms.restored);
-      if (__DEV__) console.log('[sync] rhythm remote restored count', rhythms.restored);
+      console.log('[sync] restore summary', {
+        hasUserId: Boolean(userId),
+        localTasks: tasks.localCount,
+        remoteTasks: tasks.remoteCount,
+        restoredTasks: tasks.restored,
+        localRhythms: rhythms.localCount,
+        remoteRhythms: rhythms.remoteCount,
+        restoredRhythms: rhythms.restored,
+      });
     }
 
     const restoredRhythmItems = (await getLocalItems(LOCAL_COLLECTIONS.rhythms, userId)).map(materializeLocalItem);
@@ -1046,8 +1058,10 @@ export async function restoreCloudData(userId) {
     ]);
 
     if (__DEV__) {
-      if (__DEV__) console.log('[sync] requeued pending task creates', queuedTasks);
-      if (__DEV__) console.log('[sync] requeued pending rhythm creates', queuedRhythms);
+      console.log('[sync] requeue summary', {
+        taskCreates: queuedTasks,
+        rhythmCreates: queuedRhythms,
+      });
     }
 
     void processSyncQueue();

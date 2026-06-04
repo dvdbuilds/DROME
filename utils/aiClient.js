@@ -282,15 +282,12 @@ export async function analyzeBrainDumpWithClaude(text, options = {}) {
     if (__DEV__) {
       if (__DEV__) console.log('[brain-dump] invoking function', { functionName });
       if (__DEV__) console.log('[aiClient] calling ai-brain-dump', {
-        premium: options.isPremium === true,
         textLength: sanitized.text.length,
       });
     }
 
     const invoked = await invokeAiFunction(functionName, {
         text: sanitized.text,
-        user_id: options.userId,
-        is_premium: options.isPremium === true,
     });
     if (invoked.authError) {
       return {
@@ -406,7 +403,6 @@ export async function getBreakdownWithClaude(task, userProfile = {}, options = {
     }
     if (__DEV__) {
       if (__DEV__) console.log('[aiClient] calling get-breakdown', {
-        premium: options.isPremium === true,
         category: task?.category ?? null,
         difficulty: task?.difficulty ?? null,
       });
@@ -433,8 +429,6 @@ export async function getBreakdownWithClaude(task, userProfile = {}, options = {
           current_hour: new Date().getHours(),
           behavioral_profile_summary: userProfile?.behavioral_profile_summary ?? null,
         },
-        user_id: options.userId ?? userProfile?.id ?? userProfile?.user_id,
-        is_premium: options.isPremium === true,
         variant_type: options.variantType ?? 'default',
         previous_steps: Array.isArray(options.previousSteps) ? options.previousSteps : undefined,
         current_variant_id: options.currentVariantId ?? null,
@@ -544,7 +538,6 @@ export async function parseRhythmWithClaude(text, source = 'rhythm_nlp', options
     const detectedSegments = detectRecurringSegments(sanitized.text);
     if (__DEV__) {
       if (__DEV__) console.log('[aiClient] calling parse-rhythm', {
-        premium: options.isPremium === true,
         source,
         textLength: sanitized.text.length,
         detectedSegmentCount: detectedSegments.length,
@@ -553,8 +546,6 @@ export async function parseRhythmWithClaude(text, source = 'rhythm_nlp', options
 
     const invoked = await invokeAiFunction('parse-rhythm', {
         text: sanitized.text,
-        user_id: options.userId,
-        is_premium: options.isPremium === true,
         source,
         detected_segments: detectedSegments,
     });

@@ -453,7 +453,7 @@ Deno.serve(async (req) => {
     }
 
     if (!rateLimit.allowed) {
-      return errorResponse('rate_limited', "You've reached today's AI limit. DROME can still use local fallback.", 200, {
+      return errorResponse('rate_limited', "You've reached today's AI limit.", 200, {
         remaining: 0,
         reset_at: rateLimit.resetAt,
       });

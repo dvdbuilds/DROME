@@ -208,7 +208,7 @@ async function replaceSmartReminderId(key, notificationId) {
   await writeSmartReminderIds(ids);
 }
 
-async function cancelExistingSmartReminder(key) {
+async function cancelExistingSmartReminder(key, options = {}) {
   if (!key) return { ok: false, cancelled: false };
 
   const ids = await readSmartReminderIds();
@@ -222,11 +222,15 @@ async function cancelExistingSmartReminder(key) {
   await writeSmartReminderIds(ids);
   const history = await readSmartReminderHistory();
   if (history[key]) {
-    history[key] = {
-      ...history[key],
-      notificationId: null,
-      cancelledAt: new Date().toISOString(),
-    };
+    if (options.clearHistory === true) {
+      delete history[key];
+    } else {
+      history[key] = {
+        ...history[key],
+        notificationId: null,
+        cancelledAt: new Date().toISOString(),
+      };
+    }
     await writeSmartReminderHistory(history);
   }
   trackEvent('smart_reminder_cancelled', {
@@ -693,7 +697,7 @@ export async function refreshSmartReminders({ tasks = [], rhythms = [], behavior
   };
 }
 
-export async function cancelSmartReminderForItem(itemId) {
+export async function cancelSmartReminderForItem(itemId, options = {}) {
   if (!itemId) {
     return safeReason('missing_item_id');
   }
@@ -701,7 +705,7 @@ export async function cancelSmartReminderForItem(itemId) {
   const keys = [reminderKey('task', itemId), reminderKey('rhythm', itemId)].filter(Boolean);
   const results = [];
   for (const key of keys) {
-    results.push(await cancelExistingSmartReminder(key));
+    results.push(await cancelExistingSmartReminder(key, options));
   }
 
   return {

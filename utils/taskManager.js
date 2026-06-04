@@ -13,6 +13,8 @@ import {
   updateLocalItem,
 } from './localStore';
 import { dedupeByStableId } from './dedupe';
+import { cancelNotificationsByPrefix } from './notifications';
+import { cancelSmartReminderForItem } from './smartReminders';
 import { processSyncQueue } from './sync';
 import {
   completeRhythm,
@@ -42,6 +44,40 @@ const MOMENTUM_EVENTS = {
 };
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{12}$/i;
+
+function reminderIdsForTask(taskOrId, fallbackId = null) {
+  const ids = [
+    typeof taskOrId === 'string' ? taskOrId : null,
+    taskOrId?.id,
+    taskOrId?.remote_id,
+    taskOrId?.local_id,
+    taskOrId?.data?.id,
+    taskOrId?.data?.local_id,
+    fallbackId,
+  ].filter(Boolean);
+  return [...new Set(ids.map(String))];
+}
+
+function cancelTaskReminders(taskOrId, fallbackId = null) {
+  const ids = reminderIdsForTask(taskOrId, fallbackId);
+  if (ids.length === 0) return;
+  void Promise.all(
+    ids.flatMap((id) => [
+      cancelNotificationsByPrefix(`task:${id}`),
+      cancelSmartReminderForItem(id, { clearHistory: true }),
+    ]),
+  ).catch((error) => {
+    if (__DEV__) {
+      console.warn('[tasks] reminder cleanup skipped:', error?.message ?? error);
+    }
+  });
+}
+
+function taskReminderTimingChanged(updates = {}) {
+  return ['due_date', 'due_time', 'preferred_time', 'status'].some((key) =>
+    Object.prototype.hasOwnProperty.call(updates, key),
+  );
+}
 
 function createUuid() {
   if (typeof Crypto.randomUUID === 'function') {
@@ -654,7 +690,15 @@ export async function updateTask(taskId, userId, updates) {
   });
   void processSyncQueue();
 
-  return materializeLocalItem(updated);
+  const materialized = materializeLocalItem(updated);
+  if (
+    taskReminderTimingChanged(updates) &&
+    (updates.status == null || ['completed', 'complete', 'done', 'archived', 'deleted'].includes(String(updates.status).toLowerCase()))
+  ) {
+    cancelTaskReminders(materialized, taskId);
+  }
+
+  return materialized;
 }
 
 export async function deleteTask(taskId, userId) {
@@ -676,6 +720,7 @@ export async function deleteTask(taskId, userId) {
   });
   void processSyncQueue();
 
+  cancelTaskReminders(deleted, taskId);
   return materializeLocalItem(deleted);
 }
 
@@ -746,6 +791,7 @@ export async function completeTask(taskId, userId) {
     status: 'completed',
     completed_at: new Date().toISOString(),
   });
+  cancelTaskReminders(task, taskId);
 
   await trackEvent(
     'task_completed',

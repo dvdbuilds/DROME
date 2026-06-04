@@ -10,6 +10,8 @@ import {
   updateLocalItem,
 } from './localStore';
 import { dedupeRhythmsById } from './dedupe';
+import { cancelNotificationsByPrefix } from './notifications';
+import { cancelSmartReminderForItem } from './smartReminders';
 import { processSyncQueue } from './sync';
 import { TIME_WINDOWS, isWithinPreferredTime } from './timeWindows';
 
@@ -32,6 +34,34 @@ const WINDOW_END_TIMES = {
   night: '04:59:59',
 };
 const completingRhythms = new Set();
+
+function reminderIdsForRhythm(rhythmOrId, fallbackId = null) {
+  const ids = [
+    typeof rhythmOrId === 'string' ? rhythmOrId : null,
+    rhythmOrId?.id,
+    rhythmOrId?.remote_id,
+    rhythmOrId?.local_id,
+    rhythmOrId?.data?.id,
+    rhythmOrId?.data?.local_id,
+    fallbackId,
+  ].filter(Boolean);
+  return [...new Set(ids.map(String))];
+}
+
+function cancelRhythmReminders(rhythmOrId, fallbackId = null) {
+  const ids = reminderIdsForRhythm(rhythmOrId, fallbackId);
+  if (ids.length === 0) return;
+  void Promise.all(
+    ids.flatMap((id) => [
+      cancelNotificationsByPrefix(`rhythm:${id}`),
+      cancelSmartReminderForItem(id, { clearHistory: true }),
+    ]),
+  ).catch((error) => {
+    if (__DEV__) {
+      console.warn('[rhythms] reminder cleanup skipped:', error?.message ?? error);
+    }
+  });
+}
 
 function requireUser(userId) {
   if (!userId) {
@@ -715,7 +745,12 @@ export async function updateRhythm(rhythmId, userId, updates) {
   });
   void processSyncQueue();
 
-  return materializeLocalItem(updated);
+  const materialized = materializeLocalItem(updated);
+  if (shouldRecalculateDue) {
+    cancelRhythmReminders(materialized, rhythmId);
+  }
+
+  return materialized;
 }
 
 export async function archiveRhythm(rhythmId, userId) {
@@ -739,6 +774,7 @@ export async function archiveRhythm(rhythmId, userId) {
   });
   void processSyncQueue();
 
+  cancelRhythmReminders(deleted, rhythmId);
   return materializeLocalItem(deleted);
 }
 
@@ -826,6 +862,7 @@ export async function completeRhythm(rhythmId, userId, dueKey = null) {
       });
     }
 
+    cancelRhythmReminders(updated, rhythmId);
     return {
       ...updated,
       already_completed: false,

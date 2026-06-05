@@ -929,6 +929,13 @@ export default function HomeScreen() {
     [cardOpacity, cardTranslateX, currentTask, finishTaskAction, isAnimating, width],
   );
 
+  const lockInCurrentTask = useCallback(() => {
+    if (!currentTask || isRhythmExecutionItem(currentTask)) return;
+    const taskId = currentTask.id ?? currentTask.local_id ?? currentTask.remote_id;
+    if (!taskId) return;
+    router.push({ pathname: '/flow-state', params: { taskId: String(taskId) } });
+  }, [currentTask, router]);
+
   useEffect(() => {
     cardTranslateX.value = 0;
     cardOpacity.value = 1;
@@ -2095,6 +2102,14 @@ export default function HomeScreen() {
                         {isRhythmExecutionItem(currentTask) ? 'Later' : 'Skip'}
                       </Text>
                     </Pressable>
+                    {!isRhythmExecutionItem(currentTask) ? (
+                      <Pressable
+                        style={stylesThemed.secondaryButton}
+                        onPress={lockInCurrentTask}
+                        disabled={isAnimating || !currentTask}>
+                        <Text style={stylesThemed.secondaryText}>Lock In</Text>
+                      </Pressable>
+                    ) : null}
                     <Pressable
                       style={[stylesThemed.secondaryButton, { minHeight: 36 }]}
                       onPress={() => {

@@ -1,6 +1,6 @@
 import { Feather } from '@expo/vector-icons';
 import { useFocusEffect, usePreventRemove } from '@react-navigation/native';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -128,6 +128,18 @@ function timerSummary({ flowBlockMinutes, breakMinutes, rounds }) {
 
 function timerLabel(mode) {
   return TIMER_OPTIONS.find((option) => option.mode === mode)?.label ?? 'Open-ended';
+}
+
+function getRouteParam(value) {
+  return Array.isArray(value) ? value[0] : value;
+}
+
+function taskMatchesId(task, taskId) {
+  if (!task || !taskId) return false;
+  return [task.id, task.local_id, task.remote_id]
+    .filter(Boolean)
+    .map(String)
+    .includes(String(taskId));
 }
 
 function isTimedFlow(flow) {
@@ -310,6 +322,7 @@ function WheelLikePicker({ label, options, value, suffix = '', onChange }) {
 
 export default function FlowStateScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams();
   const insets = useSafeAreaInsets();
   const { user } = useAuth();
   const startInFlightRef = useRef(false);
@@ -335,6 +348,7 @@ export default function FlowStateScreen() {
   const [premiumAllowed, setPremiumAllowed] = useState(null);
   const [isCompletingTask, setIsCompletingTask] = useState(false);
   const [now, setNow] = useState(Date.now());
+  const routeTaskId = getRouteParam(params.taskId);
 
   const isActive = Boolean(activeFlow && !activeFlow.ended_at && !endedSummary);
   const activeFlowId = activeFlow?.id ?? null;
@@ -392,19 +406,25 @@ export default function FlowStateScreen() {
         if (active || !user?.id) return;
         const items = await getLocalItems(LOCAL_COLLECTIONS.tasks, user.id);
         if (!mounted) return;
-        const tasks = items
+        const allActiveTasks = items
           .map(materializeLocalItem)
-          .filter((task) => task?.status === 'active' && !task.deleted_at)
-          .slice(0, 10);
+          .filter((task) => task?.status === 'active' && !task.deleted_at);
+        const routedTask = routeTaskId ? allActiveTasks.find((task) => taskMatchesId(task, routeTaskId)) : null;
+        const tasks = routedTask
+          ? [routedTask, ...allActiveTasks.filter((task) => !taskMatchesId(task, routeTaskId)).slice(0, 9)]
+          : allActiveTasks.slice(0, 10);
         setActiveTasks(tasks);
         setEntryMode(tasks.length > 0 ? 'task' : 'label');
-        setSelectedTaskId(tasks[0]?.id ?? null);
+        setSelectedTaskId(routedTask?.id ?? tasks[0]?.id ?? null);
+        if (routeTaskId && !routedTask) {
+          setMessage('That task is not available for Flow State.');
+        }
       }
       void load();
       return () => {
         mounted = false;
       };
-    }, [premiumAllowed, user?.id]),
+    }, [premiumAllowed, routeTaskId, user?.id]),
   );
 
   useEffect(() => {

@@ -6,6 +6,7 @@ function normalizeDraftText(text) {
   return String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 500);
 }
 
+// Future widgets, shortcuts, and share extensions should park text here before opening /quick-capture.
 export async function setPendingQuickCaptureDraft(text) {
   const draft = normalizeDraftText(text);
   if (!draft) {

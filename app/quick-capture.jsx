@@ -52,7 +52,7 @@ const TYPE = {
 function paramText(value) {
   const raw = Array.isArray(value) ? value[0] : value;
   try {
-    return decodeURIComponent(String(raw ?? '')).replace(/\s+/g, ' ').trim();
+    return decodeURIComponent(String(raw ?? '').replace(/\+/g, ' ')).replace(/\s+/g, ' ').trim();
   } catch {
     return String(raw ?? '').replace(/\s+/g, ' ').trim();
   }
@@ -102,7 +102,8 @@ export default function QuickCaptureScreen() {
   const params = useLocalSearchParams();
   const insets = useSafeAreaInsets();
   const inputRef = useRef(null);
-  const loadedInitialText = useRef(false);
+  const loadedPendingDraft = useRef(false);
+  const lastAppliedParamText = useRef(null);
   const parkedLoggedOutDraft = useRef(false);
   const { isLoading, user } = useAuth();
 
@@ -118,21 +119,30 @@ export default function QuickCaptureScreen() {
     let cancelled = false;
 
     async function loadInitialText() {
-      if (loadedInitialText.current) {
-        return;
-      }
-      loadedInitialText.current = true;
-      if (initialParamText) {
+      if (initialParamText && lastAppliedParamText.current !== initialParamText) {
+        lastAppliedParamText.current = initialParamText;
         await setPendingQuickCaptureDraft(initialParamText).catch((error) => {
           if (__DEV__) {
             console.warn('[quick-capture] incoming draft park skipped:', error?.message ?? error);
           }
         });
+        if (!cancelled) {
+          setText(initialParamText);
+          setInitialReady(true);
+        }
+        return;
       }
+
+      if (loadedPendingDraft.current) {
+        if (!cancelled) {
+          setInitialReady(true);
+        }
+        return;
+      }
+      loadedPendingDraft.current = true;
       const pending = await getPendingQuickCaptureDraft().catch(() => '');
-      const nextText = initialParamText || pending;
-      if (!cancelled && nextText) {
-        setText(nextText);
+      if (!cancelled && pending) {
+        setText(pending);
       }
       if (!cancelled) {
         setInitialReady(true);

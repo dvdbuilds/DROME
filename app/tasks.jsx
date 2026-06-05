@@ -33,6 +33,7 @@ import {
   parseTimeInput,
 } from '@/utils/dateTime';
 import {
+  completeTask as completeTaskLocalFirst,
   deleteTask as deleteTaskLocalFirst,
   getActiveQueue,
   updateTask as updateTaskLocalFirst,
@@ -701,12 +702,19 @@ export default function TasksScreen() {
               <Pressable
                 style={[stylesThemed.action, stylesThemed.actionPrimary]}
                 onPress={async () => {
-                  await updateTask(task.id, {
-                    status: 'completed',
-                    completed_at: new Date().toISOString(),
-                  });
-                  void trackWorkActivity('task_completed', { userId: user?.id });
-                  trackTaskCompleted(user?.id, task, {});
+                  try {
+                    const result = await completeTaskLocalFirst(task.id, user.id);
+                    setTasks((items) => items.filter((item) => item.id !== task.id));
+                    if (!result?.alreadyCompleted) {
+                      void trackWorkActivity('task_completed', { userId: user?.id, momentum: result?.momentum });
+                      trackTaskCompleted(user?.id, result?.task ?? task, {});
+                    }
+                  } catch (error) {
+                    if (__DEV__) {
+                      console.warn('[tasks] complete failed:', error.message ?? error);
+                    }
+                    setMessage("Saved on this device. Will sync when you're online.");
+                  }
                 }}>
                 <Text style={stylesThemed.actionText}>Complete</Text>
               </Pressable>

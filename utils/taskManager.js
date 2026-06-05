@@ -79,6 +79,14 @@ function taskReminderTimingChanged(updates = {}) {
   );
 }
 
+function isTaskCompleteStatus(status) {
+  return ['completed', 'complete', 'done'].includes(String(status ?? '').trim().toLowerCase());
+}
+
+function isTaskInactiveStatus(status) {
+  return ['completed', 'complete', 'done', 'archived', 'deleted'].includes(String(status ?? '').trim().toLowerCase());
+}
+
 function createUuid() {
   if (typeof Crypto.randomUUID === 'function') {
     return Crypto.randomUUID();
@@ -691,10 +699,7 @@ export async function updateTask(taskId, userId, updates) {
   void processSyncQueue();
 
   const materialized = materializeLocalItem(updated);
-  if (
-    taskReminderTimingChanged(updates) &&
-    (updates.status == null || ['completed', 'complete', 'done', 'archived', 'deleted'].includes(String(updates.status).toLowerCase()))
-  ) {
+  if (taskReminderTimingChanged(updates) || isTaskInactiveStatus(updates.status)) {
     cancelTaskReminders(materialized, taskId);
   }
 
@@ -786,6 +791,26 @@ export async function completeTask(taskId, userId) {
     return { ok: true, momentum, rhythm };
   }
 
+  const localTask = await getLocalTask(taskId, userId);
+  let existingTask = materializeLocalItem(localTask);
+  if (!existingTask) {
+    const { data, error } = await supabase
+      .from('tasks')
+      .select('*')
+      .eq('id', taskId)
+      .eq('user_id', userId)
+      .maybeSingle();
+    if (error) {
+      throw error;
+    }
+    existingTask = data;
+  }
+
+  if (existingTask && isTaskCompleteStatus(existingTask.status)) {
+    cancelTaskReminders(existingTask, taskId);
+    return { ok: true, task: existingTask, alreadyCompleted: true };
+  }
+
   const momentum = await updateMomentum(userId, 'task_completed');
   const task = await updateTask(taskId, userId, {
     status: 'completed',
@@ -870,6 +895,10 @@ export async function skipTask(taskId, userId) {
     }
     task = data;
   }
+  if (task && isTaskInactiveStatus(task.status)) {
+    return { ok: true, task, skipped: false };
+  }
+
   const nextSkipCount = (task?.skip_count ?? 0) + 1;
   const momentum = await updateMomentum(userId, 'task_skipped');
   await updateTask(taskId, userId, { skip_count: nextSkipCount });

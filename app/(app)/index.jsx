@@ -731,7 +731,7 @@ export default function HomeScreen() {
               }
               : await skipTask(currentTask.id, user.id);
 
-        if (action === 'complete' && isRhythmItem && result?.alreadyCompleted) {
+        if (action === 'complete' && result?.alreadyCompleted) {
           setSkippedTaskId(null);
           setSmartSelection(null);
           closeBreakdown({ trackAbandon: false });

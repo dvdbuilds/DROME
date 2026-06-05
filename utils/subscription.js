@@ -17,6 +17,7 @@ const PREMIUM_SOURCE = {
 let PurchasesModule = null;
 let isConfigured = false;
 let configuredUserId = null;
+let loggedTrustedSyncNotice = false;
 
 function isExpoGo() {
   return Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
@@ -89,14 +90,15 @@ async function syncSubscriptionToSupabase(userId, nextIsPremium) {
     return;
   }
 
-  const { error } = await supabase
-    .from('users')
-    .update({ subscription: nextIsPremium ? 'premium' : 'free' })
-    .eq('id', userId);
-
-  if (error) {
-    throw error;
+  if (__DEV__ && !loggedTrustedSyncNotice) {
+    loggedTrustedSyncNotice = true;
+    console.log('[premium] subscription server sync skipped on client', {
+      hasUserId: Boolean(userId),
+      nextIsPremium: Boolean(nextIsPremium),
+      reason: 'trusted_server_sync_required',
+    });
   }
+  return { ok: false, reason: 'trusted_server_sync_required' };
 }
 
 function friendlyPurchaseError(error) {

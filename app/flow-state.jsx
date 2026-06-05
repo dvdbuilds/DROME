@@ -372,6 +372,11 @@ export default function FlowStateScreen() {
     useCallback(() => {
       let mounted = true;
       async function load() {
+        if (premiumAllowed !== true) {
+          setActiveFlow(null);
+          setActiveTasks([]);
+          return;
+        }
         const current = await getActiveFlowState();
         if (__DEV__) console.log('[flow-state] screen restore active id', current?.id ?? null);
         if (!mounted) return;
@@ -399,7 +404,7 @@ export default function FlowStateScreen() {
       return () => {
         mounted = false;
       };
-    }, [user?.id]),
+    }, [premiumAllowed, user?.id]),
   );
 
   useEffect(() => {

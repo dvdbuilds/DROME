@@ -18,7 +18,17 @@ import {
 } from '@/utils/focusSounds';
 import { LOCAL_COLLECTIONS, getLocalItems, materializeLocalItem } from '@/utils/localStore';
 import { trackEvent } from '@/utils/analytics';
-import { endFlowState, formatDuration, formatTimerMode, getActiveFlowState, startFlowState } from '@/utils/flowState';
+import {
+  clearActiveFlowState,
+  endFlowState,
+  formatDuration,
+  formatTimerMode,
+  getActiveFlowState,
+  saveActiveFlowState,
+  startFlowState,
+} from '@/utils/flowState';
+import { isPremium } from '@/utils/subscription';
+import { completeTask } from '@/utils/taskManager';
 
 const UI = {
   bg: '#030508',
@@ -304,6 +314,7 @@ export default function FlowStateScreen() {
   const { user } = useAuth();
   const startInFlightRef = useRef(false);
   const summaryViewedRef = useRef(false);
+  const completeTaskInFlightRef = useRef(false);
   const [activeFlow, setActiveFlow] = useState(null);
   const [endedSummary, setEndedSummary] = useState(null);
   const [activeTasks, setActiveTasks] = useState([]);
@@ -321,6 +332,8 @@ export default function FlowStateScreen() {
   const [customRounds, setCustomRounds] = useState(2);
   const [soundChoice, setSoundChoice] = useState('none');
   const [soundPlaybackState, setSoundPlaybackState] = useState('stopped');
+  const [premiumAllowed, setPremiumAllowed] = useState(null);
+  const [isCompletingTask, setIsCompletingTask] = useState(false);
   const [now, setNow] = useState(Date.now());
 
   const isActive = Boolean(activeFlow && !activeFlow.ended_at && !endedSummary);
@@ -329,6 +342,32 @@ export default function FlowStateScreen() {
   const activeFlowEndedAt = activeFlow?.ended_at ?? null;
   usePreventRemove(isActive, () => setConfirmExitOpen(true));
 
+  useEffect(() => {
+    if (!user?.id) {
+      setPremiumAllowed(null);
+      return undefined;
+    }
+
+    let mounted = true;
+    async function checkPremiumAccess() {
+      const allowed = await isPremium(user.id);
+      if (!mounted) return;
+      setPremiumAllowed(allowed);
+      if (!allowed) {
+        trackEvent('premium_gate_shown', {
+          source: 'flow_state',
+          feature_gate: 'flow_state',
+        });
+        router.replace({ pathname: '/paywall', params: { source: 'flow_state', feature_gate: 'flow_state' } });
+      }
+    }
+
+    void checkPremiumAccess();
+    return () => {
+      mounted = false;
+    };
+  }, [router, user?.id]);
+
   useFocusEffect(
     useCallback(() => {
       let mounted = true;
@@ -336,8 +375,16 @@ export default function FlowStateScreen() {
         const current = await getActiveFlowState();
         if (__DEV__) console.log('[flow-state] screen restore active id', current?.id ?? null);
         if (!mounted) return;
-        setActiveFlow(current);
-        if (current || !user?.id) return;
+        let active = current;
+        if (current?.user_id && user?.id && current.user_id !== user.id) {
+          await clearActiveFlowState();
+          if (!mounted) return;
+          active = null;
+          setActiveFlow(null);
+        } else {
+          setActiveFlow(active);
+        }
+        if (active || !user?.id) return;
         const items = await getLocalItems(LOCAL_COLLECTIONS.tasks, user.id);
         if (!mounted) return;
         const tasks = items
@@ -418,6 +465,7 @@ export default function FlowStateScreen() {
       next.phase_started_at !== activeFlow.phase_started_at
     ) {
       setActiveFlow(next);
+      void saveActiveFlowState(next);
       if (next.current_phase === 'break') {
         setPhaseMessage({ title: 'Break time.', copy: 'Step away for a moment.' });
       } else if (next.current_phase === 'flow' && activeFlow.current_phase === 'break') {
@@ -496,6 +544,15 @@ export default function FlowStateScreen() {
       if (__DEV__) console.log('[flow-state] start ignored in-flight');
       return;
     }
+    if (premiumAllowed !== true) {
+      setMessage('Premium is needed for Flow State.');
+      trackEvent('premium_feature_blocked', {
+        feature: 'flow_state',
+        source: 'flow_state_start',
+      });
+      router.push({ pathname: '/paywall', params: { source: 'flow_state', feature_gate: 'flow_state' } });
+      return;
+    }
     const label = focusLabel.trim();
     if (entryMode === 'label' && !label) {
       setMessage("Name what you're locking into.");
@@ -528,7 +585,7 @@ export default function FlowStateScreen() {
     }
   }
 
-  async function endCurrentFlow(reason = 'manual') {
+  async function endCurrentFlow(reason = 'manual', options = {}) {
     if (__DEV__) console.log('[flow-state] end pressed', { reason });
     if (__DEV__) console.log('[flow-state] end button pressed id', activeFlow?.id ?? null);
     if (!activeFlow?.id || isEnding) return;
@@ -538,6 +595,7 @@ export default function FlowStateScreen() {
       const ended = await endFlowState(activeFlow.id, {
         ...metrics,
         endedReason: reason,
+        completedTask: options.completedTask === true,
       });
       if (!ended?.id) {
         setMessage('Flow State could not end right now.');
@@ -553,17 +611,41 @@ export default function FlowStateScreen() {
     }
   }
 
+  async function completeActiveTaskAndEnd() {
+    if (!activeFlow?.task_id || !user?.id || completeTaskInFlightRef.current || isCompletingTask || isEnding) {
+      return;
+    }
+
+    completeTaskInFlightRef.current = true;
+    setIsCompletingTask(true);
+    setMessage(null);
+    try {
+      await completeTask(activeFlow.task_id, user.id);
+      await endCurrentFlow('completed', { completedTask: true });
+    } catch (error) {
+      if (__DEV__) {
+        console.warn('[flow-state] task completion failed', error?.message ?? error);
+      }
+      setMessage('Task could not be completed right now.');
+    } finally {
+      completeTaskInFlightRef.current = false;
+      setIsCompletingTask(false);
+    }
+  }
+
   function skipBreak() {
     if (!activeFlow || activeFlow.current_phase !== 'break') return;
     if (__DEV__) console.log('[flow-state-timer] skip break');
     setPhaseMessage({ title: 'Next flow block.', copy: 'Come back to one thing.' });
-    setActiveFlow({
+    const next = {
       ...activeFlow,
       current_phase: 'flow',
       current_round: Math.min(Number(activeFlow.current_round ?? 1) + 1, Number(activeFlow.rounds ?? 1)),
       actual_break_minutes: Number(activeFlow.actual_break_minutes ?? 0) + Math.floor(phaseElapsedSeconds(activeFlow, now) / 60),
       phase_started_at: new Date().toISOString(),
-    });
+    };
+    setActiveFlow(next);
+    void saveActiveFlowState(next);
   }
 
   async function startAnother() {
@@ -705,26 +787,35 @@ export default function FlowStateScreen() {
 
         {message ? <Text style={styles.message}>{message}</Text> : null}
 
-        {/* TODO: Add task completion here after Flow State can call the existing task completion path without widening sync risk. */}
         <View style={styles.bottomActions}>
           {complete ? (
             <>
-              <Pressable style={styles.primaryButton} onPress={() => endCurrentFlow('completed')} disabled={isEnding}>
-                <Text style={styles.primaryText}>{isEnding ? 'Ending...' : 'Done'}</Text>
+              {activeFlow.task_id ? (
+                <Pressable style={styles.primaryButton} onPress={completeActiveTaskAndEnd} disabled={isEnding || isCompletingTask}>
+                  <Text style={styles.primaryText}>{isCompletingTask ? 'Completing...' : 'Complete task'}</Text>
+                </Pressable>
+              ) : null}
+              <Pressable style={activeFlow.task_id ? [styles.secondaryButton, styles.fullWidthButton] : styles.primaryButton} onPress={() => endCurrentFlow('completed')} disabled={isEnding || isCompletingTask}>
+                <Text style={activeFlow.task_id ? styles.secondaryText : styles.primaryText}>{isEnding ? 'Ending...' : 'Done'}</Text>
               </Pressable>
-              <Pressable style={[styles.secondaryButton, styles.fullWidthButton]} onPress={startAnother} disabled={isEnding}>
+              <Pressable style={[styles.secondaryButton, styles.fullWidthButton]} onPress={startAnother} disabled={isEnding || isCompletingTask}>
                 <Text style={styles.secondaryText}>Start another</Text>
               </Pressable>
             </>
           ) : (
             <>
+              {activeFlow.task_id ? (
+                <Pressable style={styles.primaryButton} onPress={completeActiveTaskAndEnd} disabled={isEnding || isCompletingTask}>
+                  <Text style={styles.primaryText}>{isCompletingTask ? 'Completing...' : 'Complete task'}</Text>
+                </Pressable>
+              ) : null}
               {activeFlow.current_phase === 'break' ? (
-                <Pressable style={[styles.secondaryButton, styles.fullWidthButton]} onPress={skipBreak} disabled={isEnding}>
+                <Pressable style={[styles.secondaryButton, styles.fullWidthButton]} onPress={skipBreak} disabled={isEnding || isCompletingTask}>
                   <Text style={styles.secondaryText}>Skip break</Text>
                 </Pressable>
               ) : null}
-              <Pressable style={styles.primaryButton} onPress={() => endCurrentFlow('manual')} disabled={isEnding}>
-                <Text style={styles.primaryText}>{isEnding ? 'Ending...' : 'End Flow State'}</Text>
+              <Pressable style={activeFlow.task_id ? [styles.secondaryButton, styles.fullWidthButton] : styles.primaryButton} onPress={() => endCurrentFlow('manual')} disabled={isEnding || isCompletingTask}>
+                <Text style={activeFlow.task_id ? styles.secondaryText : styles.primaryText}>{isEnding ? 'Ending...' : 'End Flow State'}</Text>
               </Pressable>
             </>
           )}

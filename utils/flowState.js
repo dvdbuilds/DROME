@@ -270,6 +270,16 @@ export async function clearActiveFlowState() {
   await AsyncStorage.removeItem(ACTIVE_FLOW_STATE_KEY);
 }
 
+export async function saveActiveFlowState(record) {
+  if (!record?.id || record?.ended_at) {
+    return null;
+  }
+  const normalized = normalizeRecord({ ...record, updated_at: new Date().toISOString() });
+  await writeJson(ACTIVE_FLOW_STATE_KEY, normalized);
+  await saveRecent(normalized);
+  return normalized;
+}
+
 export async function syncFlowStateStart(record) {
   if (!record?.id || !record?.user_id || !(await isOnline())) return { ok: false, queued: true };
   if (__DEV__) console.log('[flow-state] start upsert id', record.id);

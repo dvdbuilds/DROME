@@ -81,6 +81,25 @@ const ACTION_WORDS = new Set([
   'work',
   'write',
 ]);
+const TASK_SPLIT_ACTION_PATTERN = [
+  'apply',
+  'book',
+  'buy',
+  'call',
+  'clean',
+  'email',
+  'finish',
+  'get',
+  'pay',
+  'read',
+  'review',
+  'send',
+  'study',
+  'submit',
+  'write',
+].join('|');
+const RECURRENCE_PATTERN = /\b(every|daily|weekly|monthly|yearly|weekdays?|weekends?)\b/i;
+const ONE_OFF_TASK_PATTERN = /\b(today|tomorrow|due|deadline|assignment|submit|turn in|by\s+\w+)\b/i;
 const NUMBER_WORDS = {
   once: 1,
   one: 1,
@@ -239,8 +258,25 @@ export function splitMultipleRhythms(text) {
     .flatMap((part) =>
       part.split(/\s+\band\b\s+(?=[a-z0-9].*\b(?:every|daily|weekly|monthly|night|morning|week|month)\b)/i),
     )
+    .flatMap((part) => splitRecurringPrefixFromOneOffTask(part))
     .map((part) => part.trim())
     .filter(Boolean);
+}
+
+function splitRecurringPrefixFromOneOffTask(text) {
+  const part = compactText(text);
+  if (!RECURRENCE_PATTERN.test(part)) return [part];
+
+  const pieces = part.split(new RegExp(`\\s+and\\s+(?=(?:${TASK_SPLIT_ACTION_PATTERN})\\b)`, 'i'));
+  if (pieces.length < 2) return [part];
+
+  const first = pieces[0].trim();
+  const rest = pieces.slice(1).join(' and ').trim();
+  if (!first || !rest || !RECURRENCE_PATTERN.test(first) || !ONE_OFF_TASK_PATTERN.test(rest)) {
+    return [part];
+  }
+
+  return [first, rest];
 }
 
 export function extractPreferredTime(text) {

@@ -63,7 +63,7 @@ import { getRhythms } from '@/utils/rhythmManager';
 import { createRhythmFromDraft } from '@/utils/rhythmStore';
 import { isPremium } from '@/utils/subscription';
 import { getActiveQueue } from '@/utils/taskManager';
-import { createTasksFromDrafts } from '@/utils/taskStore';
+import { createTaskFromDraft } from '@/utils/taskStore';
 import { trackWorkActivity } from '@/utils/workPeriods';
 
 const UI = {
@@ -172,10 +172,12 @@ function extractFallbackRawText(value) {
   if (typeof value === 'string') return value;
   if (value && typeof value === 'object') {
     const extracted = value.text ?? value.originalText ?? value.rawText ?? '';
-    console.warn('[brain-dump-direct-fallback] received object input', {
-      keys: Object.keys(value || {}),
-      extractedTextLength: String(extracted ?? '').length,
-    });
+    if (__DEV__) {
+      console.warn('[brain-dump-direct-fallback] received object input', {
+        keys: Object.keys(value || {}),
+        extractedTextLength: String(extracted ?? '').length,
+      });
+    }
     return typeof extracted === 'string' ? extracted : '';
   }
   return '';
@@ -395,10 +397,12 @@ function extractBrainDumpInputText(inputOverride, currentText) {
   const input = inputOverride;
   if (input && typeof input === 'object') {
     const extracted = input.text ?? input.originalText ?? input.rawText ?? '';
-    console.warn('[brain-dump] received object input', {
-      keys: Object.keys(input || {}),
-      extractedTextLength: String(extracted ?? '').length,
-    });
+    if (__DEV__) {
+      console.warn('[brain-dump] received object input', {
+        keys: Object.keys(input || {}),
+        extractedTextLength: String(extracted ?? '').length,
+      });
+    }
     return typeof extracted === 'string' && extracted.trim() ? extracted.trim() : String(currentText ?? '').trim();
   }
   return String(currentText ?? '').trim();
@@ -1440,15 +1444,6 @@ export default function BrainDumpScreen() {
         usedFallback: routed.usedFallback === true,
         inputType: routed.input_type,
       });
-      if (
-        __DEV__ &&
-        tasks.length === 0 &&
-        rhythms.length === 0 &&
-        String(sourceText).trim().toLowerCase() === 'prepare dinner'
-      ) {
-        console.warn('[brain-dump-debug] BUG prepare-dinner fallback failed before review');
-      }
-
       const reviewed = await annotateExistingDrafts(tasks, rhythms);
       if (__DEV__) console.log('[brain-dump] mapped drafts', {
         taskDraftCount: reviewed.tasks.length,
@@ -1779,43 +1774,51 @@ export default function BrainDumpScreen() {
 
     const selectedTaskDrafts = drafts.filter((draft) => draft.selected && draft.title.trim());
     const selectedRhythmDrafts = rhythmDrafts.filter((draft) => draft.selected && draft.title.trim());
-    const acceptedTasks = selectedTaskDrafts
+    const acceptedTaskItems = selectedTaskDrafts
       .map((draft) => ({
-        title: draft.title.trim(),
-        category: draft.category,
-        importance: draft.importance,
-        difficulty: draft.difficulty,
-        type: draft.estimated_minutes ? `estimate_${draft.estimated_minutes}` : null,
-        estimated_minutes: draft.estimated_minutes ?? null,
-        preferred_time: draft.preferred_time ?? 'anytime',
-        due_date: normalizeTaskDueDate(draft.due_date),
-        due_time: draft.due_time ?? null,
-        source: draftSource,
-        status: 'active',
-        is_actionable: draft.is_actionable !== false,
-        non_actionable_reason: draft.non_actionable_reason ?? null,
-        original_text: draft.original_text ?? null,
+        draft,
+        payload: {
+          title: draft.title.trim(),
+          category: draft.category,
+          importance: draft.importance,
+          difficulty: draft.difficulty,
+          type: draft.estimated_minutes ? `estimate_${draft.estimated_minutes}` : null,
+          estimated_minutes: draft.estimated_minutes ?? null,
+          preferred_time: draft.preferred_time ?? 'anytime',
+          due_date: normalizeTaskDueDate(draft.due_date),
+          due_time: draft.due_time ?? null,
+          source: draftSource,
+          status: 'active',
+          is_actionable: draft.is_actionable !== false,
+          non_actionable_reason: draft.non_actionable_reason ?? null,
+          original_text: draft.original_text ?? null,
+        },
       }));
-    const acceptedRhythms = selectedRhythmDrafts
+    const acceptedTasks = acceptedTaskItems.map((item) => item.payload);
+    const acceptedRhythmItems = selectedRhythmDrafts
       .map((draft) => ({
-        title: draft.title.trim(),
-        frequency: draft.frequency ?? 'daily',
-        scheduling_style: draft.scheduling_style ?? 'flexible',
-        target_frequency_count: draft.target_frequency_count ?? null,
-        target_frequency_unit: draft.target_frequency_unit ?? null,
-        fixed_days: draft.frequency === 'weekly' && draft.scheduling_style === 'fixed' ? draft.fixed_days : null,
-        fixed_dates: draft.frequency === 'monthly' && draft.scheduling_style === 'fixed' ? draft.fixed_dates : null,
-        preferred_days: draft.preferred_days ?? null,
-        preferred_dates: draft.preferred_dates ?? null,
-        scheduled_day: Array.isArray(draft.fixed_days) ? draft.fixed_days[0] : null,
-        scheduled_month_day: Array.isArray(draft.fixed_dates) ? draft.fixed_dates[0] : null,
-        preferred_time: draft.preferred_time ?? 'anytime',
-        scheduled_time: draft.scheduled_time ?? null,
-        estimated_minutes: draft.estimated_minutes ?? null,
-        auto_surface: draft.auto_surface !== false,
-        needs_breakdown: draft.needs_breakdown === true,
-        source: draftSource === 'attachment_dump' ? 'attachment_dump' : 'brain_dump',
+        draft,
+        payload: {
+          title: draft.title.trim(),
+          frequency: draft.frequency ?? 'daily',
+          scheduling_style: draft.scheduling_style ?? 'flexible',
+          target_frequency_count: draft.target_frequency_count ?? null,
+          target_frequency_unit: draft.target_frequency_unit ?? null,
+          fixed_days: draft.frequency === 'weekly' && draft.scheduling_style === 'fixed' ? draft.fixed_days : null,
+          fixed_dates: draft.frequency === 'monthly' && draft.scheduling_style === 'fixed' ? draft.fixed_dates : null,
+          preferred_days: draft.preferred_days ?? null,
+          preferred_dates: draft.preferred_dates ?? null,
+          scheduled_day: Array.isArray(draft.fixed_days) ? draft.fixed_days[0] : null,
+          scheduled_month_day: Array.isArray(draft.fixed_dates) ? draft.fixed_dates[0] : null,
+          preferred_time: draft.preferred_time ?? 'anytime',
+          scheduled_time: draft.scheduled_time ?? null,
+          estimated_minutes: draft.estimated_minutes ?? null,
+          auto_surface: draft.auto_surface !== false,
+          needs_breakdown: draft.needs_breakdown === true,
+          source: draftSource === 'attachment_dump' ? 'attachment_dump' : 'brain_dump',
+        },
       }));
+    const acceptedRhythms = acceptedRhythmItems.map((item) => item.payload);
 
     const taskError = validateTaskDrafts(drafts.filter((draft) => draft.selected));
     if (taskError) {
@@ -1841,36 +1844,50 @@ export default function BrainDumpScreen() {
     savingRef.current = true;
     setIsSaving(true);
     setMessage(null);
+    const savedTaskDraftIds = new Set();
+    const savedRhythmDraftIds = new Set();
 
     try {
       if (__DEV__) {
         if (__DEV__) console.log('[review-save] selected task count', acceptedTasks.length);
         if (__DEV__) console.log('[review-save] selected rhythm count', acceptedRhythms.length);
       }
-      if (acceptedTasks.length > 0) {
-        await createTasksFromDrafts(acceptedTasks, { userId: user.id, source: draftSource });
-        acceptedTasks.forEach((task) => {
+      const taskFailures = [];
+      for (let index = 0; index < acceptedTaskItems.length; index += 1) {
+        const { draft, payload } = acceptedTaskItems[index];
+        try {
+          await createTaskFromDraft(payload, { userId: user.id, source: draftSource });
+          savedTaskDraftIds.add(draft.id);
           void trackBehavioralEvent('task_created', {
             userId: user.id,
-            task_category: task.category,
-            difficulty_level: task.difficulty,
+            task_category: payload.category,
+            difficulty_level: payload.difficulty,
             source: draftSource,
             metadata: {
-              has_due_date: Boolean(task.due_date),
-              has_estimated_minutes: Boolean(task.estimated_minutes),
-              is_actionable: task.is_actionable !== false,
+              has_due_date: Boolean(payload.due_date),
+              has_estimated_minutes: Boolean(payload.estimated_minutes),
+              is_actionable: payload.is_actionable !== false,
             },
           });
-        });
-        acceptedTasks
-          .filter((task) => task.is_actionable === false)
-          .forEach((task) => {
+          if (payload.is_actionable === false) {
             trackEvent('task_actionability_saved_original', {
-              reason: task.non_actionable_reason,
+              reason: payload.non_actionable_reason,
               source: draftSource,
-              category: task.category,
+              category: payload.category,
             });
-          });
+          }
+        } catch (error) {
+          taskFailures.push({ index, error });
+          if (__DEV__) {
+            console.warn('[review-save] task save failed', {
+              index: index + 1,
+              message: error?.message ?? String(error),
+            });
+          }
+        }
+      }
+      if (taskFailures.length > 0) {
+        throw new Error(`${taskFailures.length} task${taskFailures.length === 1 ? '' : 's'} could not be saved.`);
       }
       selectedTaskDrafts.forEach((draft) => {
         const correction = buildCorrectionFromDraftChange({
@@ -1884,18 +1901,20 @@ export default function BrainDumpScreen() {
       });
       if (acceptedRhythms.length > 0) {
         const rhythmResults = [];
-        for (let index = 0; index < acceptedRhythms.length; index += 1) {
+        for (let index = 0; index < acceptedRhythmItems.length; index += 1) {
           if (__DEV__) {
             if (__DEV__) console.log('[review-save] saving rhythm index/count', {
               index: index + 1,
               count: acceptedRhythms.length,
             });
           }
+          const { draft, payload } = acceptedRhythmItems[index];
           try {
-            const saved = await createRhythmFromDraft(acceptedRhythms[index], {
+            const saved = await createRhythmFromDraft(payload, {
               userId: user.id,
               source: draftSource === 'attachment_dump' ? 'attachment_dump' : 'brain_dump',
             });
+            savedRhythmDraftIds.add(draft.id);
             rhythmResults.push({ status: 'fulfilled', value: saved });
             if (__DEV__) {
               if (__DEV__) console.log('[review-save] rhythm saved local true/false remoteQueuedOrSaved true/false', {
@@ -1972,7 +1991,13 @@ export default function BrainDumpScreen() {
       if (__DEV__) {
         console.warn('[brain-dump] save failed:', error?.message ?? error);
       }
-      setMessage('Could not save on this device. Try again.');
+      if (savedTaskDraftIds.size > 0 || savedRhythmDraftIds.size > 0) {
+        setDrafts((items) => items.filter((item) => !savedTaskDraftIds.has(item.id)));
+        setRhythmDrafts((items) => items.filter((item) => !savedRhythmDraftIds.has(item.id)));
+        setMessage('Some items were added. Try saving the rest again.');
+      } else {
+        setMessage('Could not save on this device. Try again.');
+      }
     } finally {
       savingRef.current = false;
       setIsSaving(false);

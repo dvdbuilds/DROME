@@ -73,7 +73,7 @@ const CATEGORY_PATTERNS = [
   },
   {
     category: 'library',
-    pattern: /\b(library|study|read|reading)\b/i,
+    pattern: /\b(library|study|read|reading|print|printing)\b/i,
   },
   {
     category: 'bank',
@@ -108,7 +108,7 @@ const OPPORTUNITY_ALIASES = [
   },
   {
     category: 'library',
-    pattern: /\b(library|study room|reading room)\b/i,
+    pattern: /\b(library|study room|reading room|printing shop|print shop)\b/i,
   },
   {
     category: 'campus',
@@ -194,6 +194,28 @@ function isInactiveTask(task = {}) {
 function normalizeCategory(category) {
   const normalized = String(category ?? '').trim().toLowerCase();
   return LOCATION_CONTEXT_CATEGORIES.includes(normalized) ? normalized : null;
+}
+
+function getTaskSource(task = {}) {
+  return String(task.source ?? task.data?.source ?? task.metadata?.source ?? '').trim().toLowerCase();
+}
+
+function explicitLocationCategory(task = {}) {
+  return (
+    normalizeCategory(task.location_category) ??
+    normalizeCategory(task.nearby_category) ??
+    normalizeCategory(task.place_category) ??
+    normalizeCategory(task.location_context_category) ??
+    normalizeCategory(task.metadata?.location_category) ??
+    normalizeCategory(task.metadata?.nearby_category) ??
+    normalizeCategory(task.data?.location_category) ??
+    normalizeCategory(task.data?.nearby_category) ??
+    normalizeCategory(task.data?.place_category) ??
+    normalizeCategory(task.data?.location_context_category) ??
+    normalizeCategory(task.data?.metadata?.location_category) ??
+    normalizeCategory(task.data?.metadata?.nearby_category) ??
+    normalizeCategory(task.category ?? task.data?.category)
+  );
 }
 
 function normalizeOpportunityCategory({ category, placeName, placeType } = {}) {
@@ -484,8 +506,11 @@ export function buildNearbyReminderOpportunity({
 
 export function inferLocationCategoryFromTask(task = {}) {
   const text = getTaskText(task);
-  const explicit = normalizeCategory(task.category ?? task.data?.category);
+  const explicit = explicitLocationCategory(task);
   if (explicit) return explicit;
+  if (getTaskSource(task) === 'calendar_import') {
+    return null;
+  }
   if (!text) return null;
 
   const match = CATEGORY_PATTERNS.find(({ pattern }) => pattern.test(text));
@@ -557,6 +582,9 @@ export async function chooseBestNearbyReminderCandidate({ tasks = [], opportunit
 export async function sendNearbyReminderForCandidate({ candidate, opportunity } = {}) {
   if (!candidate?.taskId || !opportunity?.category) {
     return result('missing_candidate');
+  }
+  if (candidate.task && isInactiveTask(candidate.task)) {
+    return result('inactive_task');
   }
 
   const category = normalizeCategory(opportunity.category);

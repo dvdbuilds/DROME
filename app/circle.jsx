@@ -74,6 +74,7 @@ export default function CircleScreen() {
   const [publicCounts, setPublicCounts] = useState(DEFAULT_PUBLIC_COUNTS);
   const [isCheckingRooms, setIsCheckingRooms] = useState(false);
   const isCircleFocusedRef = useRef(false);
+  const isWorkingRef = useRef(false);
   const publicCountsRequestRef = useRef(0);
 
   const canCreate = useMemo(() => roomName.trim().length > 0, [roomName]);
@@ -93,6 +94,18 @@ export default function CircleScreen() {
       feature_gate: 'circle_private_hosting',
     });
     setMode('hosting_gate');
+  }
+
+  function beginWork() {
+    if (isWorkingRef.current) return false;
+    isWorkingRef.current = true;
+    setIsWorking(true);
+    return true;
+  }
+
+  function endWork() {
+    isWorkingRef.current = false;
+    setIsWorking(false);
   }
 
   useEffect(() => {
@@ -164,9 +177,8 @@ export default function CircleScreen() {
   );
 
   async function openCreateMode() {
-    if (isWorking) return;
+    if (isWorking || !beginWork()) return;
     setMessage(null);
-    setIsWorking(true);
     try {
       const premium = await isPremium(user?.id);
       if (!premium) {
@@ -180,13 +192,12 @@ export default function CircleScreen() {
       }
       showHostingGate('circle_create_check_failed');
     } finally {
-      setIsWorking(false);
+      endWork();
     }
   }
 
   async function openPublicRoom(roomType) {
-    if (isWorking) return;
-    setIsWorking(true);
+    if (isWorking || !beginWork()) return;
     setMessage(null);
     try {
       const room = await joinPublicCircleRoom(roomType);
@@ -198,16 +209,17 @@ export default function CircleScreen() {
       }
       setMessage("Couldn't open CIRCLE right now. Try again.");
     } finally {
-      setIsWorking(false);
+      endWork();
     }
   }
 
   async function createPrivateRoom() {
-    if (isWorking || !canCreate) {
+    if (isWorking) return;
+    if (!canCreate) {
       setMessage('Name the room first.');
       return;
     }
-    setIsWorking(true);
+    if (!beginWork()) return;
     setMessage(null);
     try {
       const premium = await isPremium(user?.id);
@@ -228,7 +240,7 @@ export default function CircleScreen() {
       }
       setMessage("Couldn't create CIRCLE right now. Try again.");
     } finally {
-      setIsWorking(false);
+      endWork();
     }
   }
 
@@ -239,7 +251,7 @@ export default function CircleScreen() {
       setMessage('Room not found.');
       return;
     }
-    setIsWorking(true);
+    if (!beginWork()) return;
     setMessage(null);
     trackEvent('circle_join_code_submitted', {
       room_type: 'private',
@@ -252,7 +264,7 @@ export default function CircleScreen() {
       const text = String(error?.message ?? '');
       setMessage(text.includes('not found') ? 'Room not found.' : "Couldn't join right now. Try again.");
     } finally {
-      setIsWorking(false);
+      endWork();
     }
   }
 

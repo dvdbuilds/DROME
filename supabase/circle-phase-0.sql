@@ -171,6 +171,8 @@ begin
   on conflict (room_id, user_id)
   do update set
     display_name = coalesce(excluded.display_name, public.circle_participants.display_name),
+    status = 'joined',
+    left_at = null,
     updated_at = now();
 
   return target_room;

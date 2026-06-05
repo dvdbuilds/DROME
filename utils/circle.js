@@ -5,6 +5,7 @@ import { trackEvent } from './analytics';
 import { trackBehavioralEvent } from './behavioralEvents';
 import { getDisplayNameFallback, getOrCreateUserProfile, isValidDisplayName } from './profile';
 import { supabase } from './supabase';
+import { isPremium } from './subscription';
 
 const ROOM_PRESETS = {
   study_sprint: {
@@ -248,6 +249,9 @@ export async function createCircleRoom({
     console.log('[circle] create room auth', { hasUser: Boolean(user?.id) });
   }
   const privateRoom = normalizeVisibility(visibility) === 'private';
+  if (privateRoom && !(await isPremium(user.id))) {
+    throw new Error('Premium is needed to host private CIRCLE rooms.');
+  }
   const payload = {
     id: createUuid(),
     host_user_id: user.id,
@@ -712,6 +716,7 @@ export async function finishCircleRoom(roomId) {
     })
     .eq('id', roomId)
     .eq('host_user_id', user.id)
+    .eq('status', 'active')
     .select(ROOM_COLUMNS)
     .single();
 

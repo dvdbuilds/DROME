@@ -256,6 +256,7 @@ export default function CircleRoomScreen() {
   const editingCommitmentRef = useRef(false);
   const realtimeRefreshRef = useRef(null);
   const roomMetaRef = useRef({ room_type: 'unknown', visibility: 'unknown' });
+  const isWorkingRef = useRef(false);
 
   const roomIdValue = Array.isArray(roomId) ? roomId[0] : roomId;
   const currentParticipant = useMemo(
@@ -287,6 +288,18 @@ export default function CircleRoomScreen() {
     } else {
       router.replace('/circle');
     }
+  }
+
+  function beginWork() {
+    if (isWorkingRef.current) return false;
+    isWorkingRef.current = true;
+    setIsWorking(true);
+    return true;
+  }
+
+  function endWork() {
+    isWorkingRef.current = false;
+    setIsWorking(false);
   }
 
   useEffect(() => {
@@ -443,7 +456,7 @@ export default function CircleRoomScreen() {
       setMessage('Name what you are locking into.');
       return;
     }
-    setIsWorking(true);
+    if (!beginWork()) return;
     setMessage(null);
     try {
       const participant = await updateCircleCommitment({
@@ -458,13 +471,12 @@ export default function CircleRoomScreen() {
     } catch (error) {
       setMessage(getFriendlyErrorMessage(error, "Couldn't save commitment right now."));
     } finally {
-      setIsWorking(false);
+      endWork();
     }
   }
 
   async function startRoom() {
-    if (isWorking) return;
-    setIsWorking(true);
+    if (isWorking || !beginWork()) return;
     setMessage(null);
     try {
       const nextRoom = await startCircleRoom(roomIdValue);
@@ -473,13 +485,12 @@ export default function CircleRoomScreen() {
     } catch (error) {
       setMessage(getFriendlyErrorMessage(error, "Couldn't start CIRCLE right now."));
     } finally {
-      setIsWorking(false);
+      endWork();
     }
   }
 
   async function finishRoom() {
-    if (isWorking) return;
-    setIsWorking(true);
+    if (isWorking || !beginWork()) return;
     setMessage(null);
     try {
       const nextRoom = await finishCircleRoom(roomIdValue);
@@ -488,13 +499,12 @@ export default function CircleRoomScreen() {
     } catch (error) {
       setMessage(getFriendlyErrorMessage(error, "Couldn't finish CIRCLE right now."));
     } finally {
-      setIsWorking(false);
+      endWork();
     }
   }
 
   async function completeExpiredRoom() {
-    if (isWorking) return;
-    setIsWorking(true);
+    if (isWorking || !beginWork()) return;
     setMessage(null);
     try {
       const nextRoom = await completeExpiredCircleRoom(roomIdValue);
@@ -503,13 +513,12 @@ export default function CircleRoomScreen() {
     } catch (error) {
       setMessage(getFriendlyErrorMessage(error, "Couldn't complete CIRCLE right now."));
     } finally {
-      setIsWorking(false);
+      endWork();
     }
   }
 
   async function updateStatus(status) {
-    if (isWorking || room?.status !== 'active') return;
-    setIsWorking(true);
+    if (isWorking || room?.status !== 'active' || !beginWork()) return;
     setMessage(null);
     try {
       const participant = await updateCircleParticipantStatus({ roomId: roomIdValue, status });
@@ -523,13 +532,12 @@ export default function CircleRoomScreen() {
     } catch (error) {
       setMessage(getFriendlyErrorMessage(error, "Couldn't update status right now."));
     } finally {
-      setIsWorking(false);
+      endWork();
     }
   }
 
   async function performLeaveCircle() {
-    if (isWorking || !roomIdValue) return;
-    setIsWorking(true);
+    if (isWorking || !roomIdValue || !beginWork()) return;
     setMessage(null);
     try {
       await leaveCircleRoom(roomIdValue);
@@ -537,7 +545,7 @@ export default function CircleRoomScreen() {
     } catch (error) {
       setMessage(getFriendlyErrorMessage(error, "Couldn't leave CIRCLE right now."));
     } finally {
-      setIsWorking(false);
+      endWork();
     }
   }
 
@@ -558,8 +566,7 @@ export default function CircleRoomScreen() {
   }
 
   async function saveCheckin() {
-    if (isWorking) return;
-    setIsWorking(true);
+    if (isWorking || !beginWork()) return;
     setMessage(null);
     try {
       if (room?.status === 'active' && timing.expired) {
@@ -572,13 +579,12 @@ export default function CircleRoomScreen() {
     } catch (error) {
       setMessage(getFriendlyErrorMessage(error, "Couldn't save check-in right now."));
     } finally {
-      setIsWorking(false);
+      endWork();
     }
   }
 
   async function showReceipt() {
-    if (isWorking) return;
-    setIsWorking(true);
+    if (isWorking || !beginWork()) return;
     setMessage(null);
     try {
       const nextReceipt = await getCircleReceipt(roomIdValue);
@@ -586,12 +592,12 @@ export default function CircleRoomScreen() {
     } catch (error) {
       setMessage(getFriendlyErrorMessage(error, "Couldn't open receipt right now."));
     } finally {
-      setIsWorking(false);
+      endWork();
     }
   }
 
   async function shareReceipt() {
-    if (isWorking) return;
+    if (isWorking || !beginWork()) return;
     const receiptToShare = receipt ?? {
       room,
       participant: currentParticipant,
@@ -605,7 +611,6 @@ export default function CircleRoomScreen() {
       room_type: room?.room_type ?? 'private',
       visibility: room?.visibility ?? 'private',
     };
-    setIsWorking(true);
     setReceiptShareStatus('');
     try {
       const result = await Share.share({ message: buildReceiptSummary(receiptToShare, room) });
@@ -622,12 +627,12 @@ export default function CircleRoomScreen() {
       }
       setReceiptShareStatus('Could not open share sheet.');
     } finally {
-      setIsWorking(false);
+      endWork();
     }
   }
 
   async function copyReceiptSummary() {
-    if (isWorking) return;
+    if (isWorking || !beginWork()) return;
     const receiptToCopy = receipt ?? {
       room,
       participant: currentParticipant,
@@ -654,6 +659,8 @@ export default function CircleRoomScreen() {
         console.warn('[circle] receipt copy skipped', error?.message ?? error);
       }
       setReceiptShareStatus('Copy unavailable right now.');
+    } finally {
+      endWork();
     }
   }
 

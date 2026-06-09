@@ -41,6 +41,27 @@ function clampPercent(value) {
   return Math.min(100, Math.max(0, Math.round(number)));
 }
 
+function hasOwn(object, key) {
+  return Object.prototype.hasOwnProperty.call(object ?? {}, key);
+}
+
+function isInactiveTask(task = {}) {
+  const status = String(task.status ?? '').trim().toLowerCase();
+  return (
+    Boolean(task.deleted_at || task.archived_at) ||
+    ['completed', 'complete', 'done', 'archived', 'deleted', 'paused'].includes(status)
+  );
+}
+
+function taskMatchesSnapshot(task = {}, snapshot = {}) {
+  if (!snapshot?.taskId) return false;
+  const target = String(snapshot.taskId);
+  return [task.id, task.local_id, task.remote_id, task.task_id, task.rhythm_id]
+    .filter(Boolean)
+    .map(String)
+    .includes(target);
+}
+
 export function normalizeWidgetSnapshot(snapshot = {}) {
   const doneToday = Math.max(0, Number(snapshot.doneToday ?? 0));
   const targetToday = Math.max(0, Number(snapshot.targetToday ?? 0));
@@ -72,6 +93,29 @@ export function buildWidgetSnapshotFromTask(task, progress = {}) {
     progressPercent: progress.progressPercent,
     updatedAt: progress.updatedAt,
   });
+}
+
+export function buildWidgetProgress(doneToday = 0, remainingToday = 0) {
+  const safeDoneToday = Math.max(0, Number(doneToday ?? 0) || 0);
+  const safeRemainingToday = Math.max(0, Number(remainingToday ?? 0) || 0);
+  const targetToday = Math.max(safeDoneToday + safeRemainingToday, 1);
+  const progressPercent = safeDoneToday > 0 ? clampPercent((safeDoneToday / targetToday) * 100) : 0;
+
+  if (__DEV__) {
+    console.log('[widget-progress]', {
+      doneToday: safeDoneToday,
+      remainingToday: safeRemainingToday,
+      targetToday,
+      progressPercent,
+    });
+  }
+
+  return {
+    doneToday: safeDoneToday,
+    remainingToday: safeRemainingToday,
+    targetToday,
+    progressPercent,
+  };
 }
 
 export async function saveWidgetSnapshot(snapshot) {
@@ -154,20 +198,104 @@ export async function getTodayWidgetProgress(userId, activeCount = 0) {
       .map(materializeLocalItem)
       .filter((task) => task?.status === 'completed' && isToday(task.completed_at ?? task.updated_at))
       .length;
-    const targetToday = Math.max(doneToday + Number(activeCount ?? 0), doneToday, 1);
-    return {
-      doneToday,
-      targetToday,
-      progressPercent: targetToday > 0 ? clampPercent((doneToday / targetToday) * 100) : 0,
-    };
+    return buildWidgetProgress(doneToday, activeCount);
   } catch {
-    return {
-      doneToday: 0,
-      targetToday: Math.max(1, Number(activeCount ?? 0)),
-      progressPercent: 0,
-    };
+    return buildWidgetProgress(0, activeCount);
   }
 }
+
+async function getLocalTaskProgressInputs(userId) {
+  const taskItems = await getLocalItems(LOCAL_COLLECTIONS.tasks, userId, { includeDeleted: false });
+  const tasks = taskItems.map(materializeLocalItem).filter(Boolean);
+  const doneToday = tasks
+    .filter((task) => task?.status === 'completed' && isToday(task.completed_at ?? task.updated_at))
+    .length;
+  const activeTasks = tasks.filter((task) => !isInactiveTask(task));
+
+  return {
+    tasks,
+    activeTasks,
+    doneToday,
+    remainingToday: activeTasks.length,
+  };
+}
+
+export async function refreshWidgetSnapshotForUser(userId, options = {}) {
+  if (!userId) {
+    return { ok: false, reason: 'missing_user' };
+  }
+
+  try {
+    const hasCurrentTaskOption = hasOwn(options, 'currentTask');
+    const previousSnapshot = await getWidgetSnapshot();
+    const { tasks, activeTasks, doneToday, remainingToday: localRemainingToday } =
+      await getLocalTaskProgressInputs(userId);
+    const remainingToday =
+      options.remainingToday != null
+        ? Number(options.remainingToday)
+        : localRemainingToday;
+    const progress = buildWidgetProgress(doneToday, remainingToday);
+    const previousTaskMatch = previousSnapshot?.taskId
+      ? activeTasks.find((task) => taskMatchesSnapshot(task, previousSnapshot)) ??
+        tasks.find((task) => taskMatchesSnapshot(task, previousSnapshot))
+      : null;
+    const previousTaskStillActive = previousSnapshot?.taskId
+      ? previousTaskMatch
+        ? !isInactiveTask(previousTaskMatch)
+        : true
+      : false;
+    const shouldReplaceTask = hasCurrentTaskOption;
+    const shouldPreservePreviousTask = !shouldReplaceTask && previousTaskStillActive;
+    const currentTask = shouldReplaceTask ? options.currentTask ?? null : null;
+    const snapshot = shouldReplaceTask
+      ? buildWidgetSnapshotFromTask(currentTask, progress)
+      : shouldPreservePreviousTask
+        ? normalizeWidgetSnapshot({
+            ...previousSnapshot,
+            doneToday: progress.doneToday,
+            targetToday: progress.targetToday,
+            progressPercent: progress.progressPercent,
+            updatedAt: new Date().toISOString(),
+          })
+        : normalizeWidgetSnapshot({
+            taskId: null,
+            taskTitle: null,
+            dueText: null,
+            doneToday: progress.doneToday,
+            targetToday: progress.targetToday,
+            progressPercent: progress.progressPercent,
+            updatedAt: new Date().toISOString(),
+          });
+    const saved = await saveWidgetSnapshot(snapshot);
+
+    if (__DEV__) {
+      console.log('[widget-snapshot] refreshed', {
+        source: options.source ?? 'unknown',
+        mode: shouldReplaceTask ? 'replace-task' : 'progress-only',
+        hasCurrentTaskOption,
+        preservedPreviousTask: shouldPreservePreviousTask,
+        replacedTask: shouldReplaceTask,
+        taskIdWritten: saved.taskId,
+        hasTask: Boolean(saved.taskId && saved.taskTitle),
+        remainingToday: progress.remainingToday,
+        doneToday: progress.doneToday,
+        targetToday: progress.targetToday,
+        progressPercent: progress.progressPercent,
+      });
+    }
+
+    return { ok: true, snapshot: saved };
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[widget-snapshot] refresh skipped:', error?.message ?? error);
+    }
+    return { ok: false, reason: 'refresh_failed' };
+  }
+}
+
+// Android widgets redraw from SharedPreferences, but DROME's next-action choice is JS/app-state
+// driven. This keeps refreshes tied to high-signal app lifecycle moments for now; a true
+// periodic background refresh should be added later only after widget behavior is stable.
 
 function safeDecode(value) {
   if (value == null) return null;

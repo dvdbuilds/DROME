@@ -5,7 +5,7 @@ import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { palette } from '@/constants/theme';
 import { useAuth } from '@/utils/AuthContext';
 import { completeTask } from '@/utils/taskManager';
-import { claimWidgetAction, saveWidgetSnapshot } from '@/utils/widgetSnapshot';
+import { claimWidgetAction, refreshWidgetSnapshotForUser } from '@/utils/widgetSnapshot';
 
 function getParam(value) {
   return Array.isArray(value) ? value[0] : value;
@@ -46,14 +46,7 @@ export default function WidgetActionRoute() {
             console.log('[widget-action-route] completion attempted', { hasTaskId: true });
           }
           await completeTask(taskId, user.id);
-          await saveWidgetSnapshot({
-            taskId: null,
-            taskTitle: null,
-            dueText: null,
-            doneToday: 0,
-            targetToday: 0,
-            progressPercent: 0,
-          });
+          await refreshWidgetSnapshotForUser(user.id, { source: 'widget_done_route' });
           if (__DEV__) {
             console.log('[widget-action-route] completion success');
           }

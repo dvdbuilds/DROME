@@ -40,6 +40,7 @@ import {
 } from '@/utils/taskManager';
 import { trackWorkActivity } from '@/utils/workPeriods';
 import { stableItemKey } from '@/utils/dedupe';
+import { refreshWidgetSnapshotForUser } from '@/utils/widgetSnapshot';
 
 const UI = {
   bg: '#030508',
@@ -150,6 +151,7 @@ export default function TasksScreen() {
       }
       updateLocalTask(taskId, nextPatch);
       await updateTaskLocalFirst(taskId, user.id, nextPatch);
+      void refreshWidgetSnapshotForUser(user.id, { source: 'tasks_update' });
       if (nextPatch.status === 'completed' || nextPatch.status === 'archived') {
         setTasks((items) => items.filter((task) => task.id !== taskId));
       }
@@ -709,6 +711,7 @@ export default function TasksScreen() {
                       void trackWorkActivity('task_completed', { userId: user?.id, momentum: result?.momentum });
                       trackTaskCompleted(user?.id, result?.task ?? task, {});
                     }
+                    void refreshWidgetSnapshotForUser(user.id, { source: 'tasks_complete' });
                   } catch (error) {
                     if (__DEV__) {
                       console.warn('[tasks] complete failed:', error.message ?? error);
@@ -736,6 +739,7 @@ export default function TasksScreen() {
                 onPress={async () => {
                   try {
                     await deleteTaskLocalFirst(task.id, user.id);
+                    void refreshWidgetSnapshotForUser(user.id, { source: 'tasks_delete' });
                     await fetchTasks();
                   } catch (error) {
                     if (__DEV__) {

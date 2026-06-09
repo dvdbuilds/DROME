@@ -77,7 +77,7 @@ import {
   markRhythmCompletedFromExecution,
 } from '@/utils/rhythmDue';
 import { stableItemKey } from '@/utils/dedupe';
-import { buildWidgetSnapshotFromTask, getTodayWidgetProgress, saveWidgetSnapshot } from '@/utils/widgetSnapshot';
+import { refreshWidgetSnapshotForUser } from '@/utils/widgetSnapshot';
 import FloatingActionMenu from '@/components/FloatingActionMenu';
 
 const UI = {
@@ -376,10 +376,14 @@ export default function HomeScreen() {
     let cancelled = false;
 
     async function writeWidgetSnapshot() {
-      const progress = await getTodayWidgetProgress(user?.id, queue.length);
+      if (!user?.id) return;
       if (cancelled) return;
-      const snapshot = buildWidgetSnapshotFromTask(currentTask, progress);
-      await saveWidgetSnapshot(snapshot);
+      await refreshWidgetSnapshotForUser(user.id, {
+        currentTask,
+        queue,
+        remainingToday: queue.length,
+        source: 'home_current_task',
+      });
     }
 
     void writeWidgetSnapshot().catch((error) => {
@@ -391,7 +395,7 @@ export default function HomeScreen() {
     return () => {
       cancelled = true;
     };
-  }, [currentTask, queue.length, user?.id]);
+  }, [currentTask, queue, user?.id]);
 
   useEffect(() => {
     if (!user?.id) return undefined;
@@ -400,6 +404,9 @@ export default function HomeScreen() {
       appStateRef.current = nextState;
       if (nextState === 'active' && wasInactive) {
         void trackWorkActivity('app_opened', { userId: user.id });
+        void refreshWidgetSnapshotForUser(user.id, { source: 'home_app_active' });
+      } else if (nextState !== 'active') {
+        void refreshWidgetSnapshotForUser(user.id, { source: 'home_app_background' });
       }
     });
     return () => subscription.remove();
@@ -752,6 +759,8 @@ export default function HomeScreen() {
                   message: 'Later for now.',
               }
               : await skipTask(currentTask.id, user.id);
+
+        void refreshWidgetSnapshotForUser(user.id, { source: `home_${action}` });
 
         if (action === 'complete' && result?.alreadyCompleted) {
           setSkippedTaskId(null);

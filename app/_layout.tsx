@@ -4,6 +4,7 @@ import * as Linking from 'expo-linking';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useRef } from 'react';
+import { AppState } from 'react-native';
 import 'react-native-reanimated';
 
 import ErrorBoundary from '@/components/ErrorBoundary';
@@ -19,7 +20,7 @@ import { parseQuickCaptureDeepLink, setPendingQuickCaptureDraft } from '@/utils/
 import { initRevenueCat } from '@/utils/subscription';
 import { initSyncListeners, restoreCloudData } from '@/utils/sync';
 import { completeTask } from '@/utils/taskManager';
-import { claimWidgetAction, parseWidgetDeepLink, saveWidgetSnapshot } from '@/utils/widgetSnapshot';
+import { claimWidgetAction, parseWidgetDeepLink, refreshWidgetSnapshotForUser } from '@/utils/widgetSnapshot';
 import '@/utils/i18n';
 
 void SplashScreen.preventAutoHideAsync().catch((error) => {
@@ -59,6 +60,8 @@ function RootNavigator() {
   const { isLoading, profile, user } = useAuth();
   const hasHiddenSplash = useRef(false);
   const handledInitialUrl = useRef(false);
+  const appStateRef = useRef(AppState.currentState);
+  const lastWidgetRefreshAt = useRef(0);
   const pendingWidgetAction = useRef<null | { action: string | null; taskId: string | null }>(null);
 
   useEffect(() => {
@@ -70,6 +73,37 @@ function RootNavigator() {
       cleanupNotifications?.();
     };
   }, [router]);
+
+  const refreshWidgetForLifecycle = useCallback(
+    (source: string, force = false) => {
+      if (!user?.id) return;
+      const now = Date.now();
+      if (!force && now - lastWidgetRefreshAt.current < 5000) {
+        return;
+      }
+      lastWidgetRefreshAt.current = now;
+      void refreshWidgetSnapshotForUser(user.id, { source }).catch((error) => {
+        if (__DEV__) {
+          console.warn('[widget-snapshot] lifecycle refresh skipped:', error?.message ?? error);
+        }
+      });
+    },
+    [user?.id],
+  );
+
+  useEffect(() => {
+    if (!user?.id) return undefined;
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      const previousState = appStateRef.current;
+      appStateRef.current = nextState;
+      if (nextState === 'active' && previousState !== 'active') {
+        refreshWidgetForLifecycle('app_active', true);
+      } else if (nextState !== 'active' && previousState === 'active') {
+        refreshWidgetForLifecycle('app_background', true);
+      }
+    });
+    return () => subscription.remove();
+  }, [refreshWidgetForLifecycle, user?.id]);
 
   const handleWidgetAction = useCallback(
     async (parsed: { action: string | null; taskId: string | null }, source: string) => {
@@ -126,14 +160,7 @@ function RootNavigator() {
             });
           }
           await completeTask(parsed.taskId, user.id);
-          await saveWidgetSnapshot({
-            taskId: null,
-            taskTitle: null,
-            dueText: null,
-            doneToday: 0,
-            targetToday: 0,
-            progressPercent: 0,
-          });
+          await refreshWidgetSnapshotForUser(user.id, { source: 'widget_done_layout' });
           if (__DEV__) {
             console.log('[widget-link] completion success', {
               finalRouterTarget: '/(app)',

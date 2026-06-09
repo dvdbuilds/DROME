@@ -3,7 +3,7 @@ import { Stack, useRouter } from 'expo-router';
 import * as Linking from 'expo-linking';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import 'react-native-reanimated';
 
 import ErrorBoundary from '@/components/ErrorBoundary';
@@ -18,6 +18,8 @@ import { initNotificationListeners } from '@/utils/notifications';
 import { parseQuickCaptureDeepLink, setPendingQuickCaptureDraft } from '@/utils/quickCapture';
 import { initRevenueCat } from '@/utils/subscription';
 import { initSyncListeners, restoreCloudData } from '@/utils/sync';
+import { completeTask } from '@/utils/taskManager';
+import { claimWidgetAction, parseWidgetDeepLink, saveWidgetSnapshot } from '@/utils/widgetSnapshot';
 import '@/utils/i18n';
 
 void SplashScreen.preventAutoHideAsync().catch((error) => {
@@ -57,6 +59,7 @@ function RootNavigator() {
   const { isLoading, profile, user } = useAuth();
   const hasHiddenSplash = useRef(false);
   const handledInitialUrl = useRef(false);
+  const pendingWidgetAction = useRef<null | { action: string | null; taskId: string | null }>(null);
 
   useEffect(() => {
     void registerBackgroundSync();
@@ -68,60 +71,191 @@ function RootNavigator() {
     };
   }, [router]);
 
-  useEffect(() => {
-    let isMounted = true;
-
-    async function openQuickCaptureUrl(url: string | null, source: string) {
-      const parsed = parseQuickCaptureDeepLink(url);
+  const handleWidgetAction = useCallback(
+    async (parsed: { action: string | null; taskId: string | null }, source: string) => {
       if (__DEV__) {
-        console.log('[quick-capture-link]', {
+        console.log('[widget-link]', {
+          source,
+          action: parsed.action,
+          hasTaskId: Boolean(parsed.taskId),
+          hasUser: Boolean(user?.id),
+          isLoading,
+          routerTarget:
+            parsed.action === 'lock-in'
+              ? '/flow-state'
+              : parsed.action === 'complete'
+                ? '/(app)'
+                : '/(app)',
+        });
+      }
+
+      if (parsed.action === 'lock-in') {
+        router.replace({
+          pathname: '/flow-state',
+          params: parsed.taskId ? { taskId: parsed.taskId } : {},
+        });
+        return true;
+      }
+
+      if (parsed.action === 'complete' && parsed.taskId) {
+        if (isLoading) {
+          pendingWidgetAction.current = parsed;
+          return true;
+        }
+
+        if (!user?.id) {
+          router.replace('/(onboarding)');
+          return true;
+        }
+
+        if (!claimWidgetAction(parsed.action, parsed.taskId)) {
+          if (__DEV__) {
+            console.log('[widget-link] duplicate completion ignored', {
+              finalRouterTarget: '/(app)',
+            });
+          }
+          router.replace('/(app)');
+          return true;
+        }
+
+        try {
+          if (__DEV__) {
+            console.log('[widget-link] completion attempted', {
+              hasTaskId: true,
+              finalRouterTarget: '/(app)',
+            });
+          }
+          await completeTask(parsed.taskId, user.id);
+          await saveWidgetSnapshot({
+            taskId: null,
+            taskTitle: null,
+            dueText: null,
+            doneToday: 0,
+            targetToday: 0,
+            progressPercent: 0,
+          });
+          if (__DEV__) {
+            console.log('[widget-link] completion success', {
+              finalRouterTarget: '/(app)',
+            });
+          }
+        } catch (error) {
+          if (__DEV__) {
+            console.warn('[widget-link] completion failed:', error instanceof Error ? error.message : error);
+          }
+        }
+      }
+
+      router.replace('/(app)');
+      return true;
+    },
+    [isLoading, router, user?.id],
+  );
+
+  const handleIncomingUrl = useCallback(
+    async (url: string | null, source: string) => {
+      if (__DEV__) {
+        const parsedWidget = parseWidgetDeepLink(url);
+        console.log('[deep-link]', {
           source,
           hasUrl: Boolean(url),
-          route: parsed.route,
-          path: parsed.path,
-          isQuickCapture: parsed.isQuickCapture,
-          hasText: Boolean(parsed.text),
-        });
-      }
-      if (!parsed.isQuickCapture || !isMounted) {
-        return false;
-      }
-
-      if (parsed.text) {
-        await setPendingQuickCaptureDraft(parsed.text).catch((error) => {
-          if (__DEV__) {
-            console.warn('[quick-capture-link] draft park skipped:', error?.message ?? error);
-          }
+          rawUrl: url,
+          parsedRoute: parsedWidget.route,
+          isWidgetAction: parsedWidget.isWidgetAction,
+          isFlowState: parsedWidget.isFlowState,
+          hasTaskId: Boolean(parsedWidget.taskId),
         });
       }
 
-      router.replace({
-        pathname: '/quick-capture',
-        params: parsed.text ? { text: parsed.text } : {},
-      });
-      return true;
-    }
+      const quickCapture = parseQuickCaptureDeepLink(url);
+      if (quickCapture.isQuickCapture) {
+        if (__DEV__) {
+          console.log('[quick-capture-link]', {
+            source,
+            hasUrl: Boolean(url),
+            route: quickCapture.route,
+            path: quickCapture.path,
+            hasText: Boolean(quickCapture.text),
+          });
+        }
+
+        if (quickCapture.text) {
+          await setPendingQuickCaptureDraft(quickCapture.text).catch((error) => {
+            if (__DEV__) {
+              console.warn('[quick-capture-link] draft park skipped:', error?.message ?? error);
+            }
+          });
+        }
+
+        router.replace({
+          pathname: '/quick-capture',
+          params: quickCapture.text ? { text: quickCapture.text } : {},
+        });
+        return true;
+      }
+
+      const widgetLink = parseWidgetDeepLink(url);
+      if (widgetLink.isWidgetAction) {
+        return handleWidgetAction(widgetLink, source);
+      }
+
+      if (widgetLink.isFlowState) {
+        if (__DEV__) {
+          console.log('[widget-link] routing direct flow-state', {
+            hasTaskId: Boolean(widgetLink.taskId),
+            routerTarget: '/flow-state',
+          });
+        }
+        router.replace({
+          pathname: '/flow-state',
+          params: widgetLink.taskId ? { taskId: widgetLink.taskId } : {},
+        });
+        return true;
+      }
+
+      return false;
+    },
+    [handleWidgetAction, router],
+  );
+
+  useEffect(() => {
+    let isMounted = true;
 
     if (!handledInitialUrl.current) {
       handledInitialUrl.current = true;
       void Linking.getInitialURL()
-        .then((url) => openQuickCaptureUrl(url, 'initial'))
+        .then((url) => {
+          if (isMounted) {
+            return handleIncomingUrl(url, 'initial');
+          }
+          return false;
+        })
         .catch((error) => {
           if (__DEV__) {
-            console.warn('[quick-capture-link] initial URL skipped:', error?.message ?? error);
+            console.warn('[deep-link] initial URL skipped:', error?.message ?? error);
           }
         });
     }
 
     const subscription = Linking.addEventListener('url', ({ url }) => {
-      void openQuickCaptureUrl(url, 'event');
+      void handleIncomingUrl(url, 'event');
     });
 
     return () => {
       isMounted = false;
       subscription.remove();
     };
-  }, [router]);
+  }, [handleIncomingUrl]);
+
+  useEffect(() => {
+    if (isLoading || !pendingWidgetAction.current) {
+      return;
+    }
+
+    const pending = pendingWidgetAction.current;
+    pendingWidgetAction.current = null;
+    void handleWidgetAction(pending, 'pending');
+  }, [handleWidgetAction, isLoading]);
 
   useEffect(() => {
     if (isLoading || !user?.id) {

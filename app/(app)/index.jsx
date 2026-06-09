@@ -77,6 +77,7 @@ import {
   markRhythmCompletedFromExecution,
 } from '@/utils/rhythmDue';
 import { stableItemKey } from '@/utils/dedupe';
+import { buildWidgetSnapshotFromTask, getTodayWidgetProgress, saveWidgetSnapshot } from '@/utils/widgetSnapshot';
 import FloatingActionMenu from '@/components/FloatingActionMenu';
 
 const UI = {
@@ -370,6 +371,27 @@ export default function HomeScreen() {
       preferred_time: currentTask.preferred_time ?? null,
     });
   }, [currentTask, executionMomentumState?.currentFloorLevel, momentumValue]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function writeWidgetSnapshot() {
+      const progress = await getTodayWidgetProgress(user?.id, queue.length);
+      if (cancelled) return;
+      const snapshot = buildWidgetSnapshotFromTask(currentTask, progress);
+      await saveWidgetSnapshot(snapshot);
+    }
+
+    void writeWidgetSnapshot().catch((error) => {
+      if (__DEV__) {
+        console.warn('[widget-snapshot] write skipped:', error?.message ?? error);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentTask, queue.length, user?.id]);
 
   useEffect(() => {
     if (!user?.id) return undefined;

@@ -31,6 +31,7 @@ function useProtectedRoute(user, isLoading) {
     const inOnboarding = segments[0] === '(onboarding)';
     const inReentry = segments[0] === 'reentry';
     const inQuickCapture = segments[0] === 'quick-capture';
+    const inFlowState = segments[0] === 'flow-state';
 
     if (!user && !inOnboarding && !inQuickCapture) {
       router.replace('/(onboarding)');
@@ -64,7 +65,7 @@ function useProtectedRoute(user, isLoading) {
             return;
           }
 
-          if (inQuickCapture) {
+          if (inQuickCapture || inFlowState) {
             return;
           }
 

@@ -136,10 +136,21 @@ function getRouteParam(value) {
 
 function taskMatchesId(task, taskId) {
   if (!task || !taskId) return false;
-  return [task.id, task.local_id, task.remote_id]
+  return [task.id, task.local_id, task.remote_id, task.task_id]
     .filter(Boolean)
     .map(String)
     .includes(String(taskId));
+}
+
+function matchedTaskIdType(task, taskId) {
+  if (!task || !taskId) return null;
+  const target = String(taskId);
+  for (const key of ['id', 'local_id', 'remote_id', 'task_id']) {
+    if (task[key] != null && String(task[key]) === target) {
+      return key;
+    }
+  }
+  return null;
 }
 
 function isTimedFlow(flow) {
@@ -350,6 +361,15 @@ export default function FlowStateScreen() {
   const [now, setNow] = useState(Date.now());
   const routeTaskId = getRouteParam(params.taskId);
 
+  useEffect(() => {
+    if (__DEV__) {
+      console.log('[flow-state-route]', {
+        hasRouteTaskId: Boolean(routeTaskId),
+        premiumAllowed,
+      });
+    }
+  }, [premiumAllowed, routeTaskId]);
+
   const isActive = Boolean(activeFlow && !activeFlow.ended_at && !endedSummary);
   const activeFlowId = activeFlow?.id ?? null;
   const activeFlowSoundChoice = activeFlow?.sound_choice ?? 'none';
@@ -410,6 +430,15 @@ export default function FlowStateScreen() {
           .map(materializeLocalItem)
           .filter((task) => task?.status === 'active' && !task.deleted_at);
         const routedTask = routeTaskId ? allActiveTasks.find((task) => taskMatchesId(task, routeTaskId)) : null;
+        if (__DEV__) {
+          console.log('[flow-state-route] task lookup', {
+            hasRouteTaskId: Boolean(routeTaskId),
+            availableTaskCount: allActiveTasks.length,
+            matchedTask: Boolean(routedTask),
+            matchedIdType: matchedTaskIdType(routedTask, routeTaskId),
+            premiumAllowed,
+          });
+        }
         const tasks = routedTask
           ? [routedTask, ...allActiveTasks.filter((task) => !taskMatchesId(task, routeTaskId)).slice(0, 9)]
           : allActiveTasks.slice(0, 10);

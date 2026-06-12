@@ -10,6 +10,9 @@ const {
 
 const WIDGET_PROVIDER_NAME = '.DromeExecutionWidgetProvider';
 const LEGACY_WIDGET_PROVIDER_NAME = '.DromeCaptureWidgetProvider';
+const WIDGET_ACTION_RECEIVER_NAME = '.DromeWidgetActionReceiver';
+const WIDGET_ACTION_SERVICE_NAME = '.DromeWidgetActionService';
+const WIDGET_ACTION_ACTIVITY_NAME = '.DromeWidgetActionActivity';
 const WIDGET_PROVIDER_RESOURCE = '@xml/drome_execution_widget_info';
 
 function ensureDir(filePath) {
@@ -51,6 +54,19 @@ public class DromeExecutionWidgetProvider extends AppWidgetProvider {
     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
 
     return PendingIntent.getActivity(
+      context,
+      requestCode,
+      intent,
+      PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+    );
+  }
+
+  private static PendingIntent completeTaskIntent(Context context, int requestCode, String taskId) {
+    Intent intent = new Intent(context, DromeWidgetActionReceiver.class);
+    intent.setAction(DromeWidgetActionReceiver.ACTION_COMPLETE);
+    intent.putExtra(DromeWidgetActionReceiver.EXTRA_TASK_ID, taskId);
+
+    return PendingIntent.getBroadcast(
       context,
       requestCode,
       intent,
@@ -104,15 +120,186 @@ public class DromeExecutionWidgetProvider extends AppWidgetProvider {
     );
     views.setOnClickPendingIntent(
       R.id.drome_widget_done_button,
-      openDromeIntent(context, appWidgetId * 10 + 1, hasTask ? appendTaskId(DONE_URI, snapshot.taskId) : DONE_URI)
+      hasTask
+        ? completeTaskIntent(context, appWidgetId * 10 + 1, snapshot.taskId)
+        : openDromeIntent(context, appWidgetId * 10 + 1, DONE_URI)
     );
     views.setOnClickPendingIntent(
       R.id.drome_widget_lock_in_button,
       openDromeIntent(context, appWidgetId * 10 + 2, hasTask ? appendTaskId(LOCK_IN_URI, snapshot.taskId) : LOCK_IN_URI)
     );
 
-    // Native RemoteViews only open DROME links. Task completion stays in React Native.
+    // Done uses Android Headless JS so completion stays in React Native without opening UI.
     appWidgetManager.updateAppWidget(appWidgetId, views);
+  }
+}
+`;
+}
+
+function getWidgetActionReceiverJava(packageName) {
+  return `package ${packageName};
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.util.Log;
+
+import com.facebook.react.HeadlessJsTaskService;
+
+public class DromeWidgetActionReceiver extends BroadcastReceiver {
+  public static final String ACTION_COMPLETE = "${packageName}.DROME_WIDGET_COMPLETE";
+  public static final String EXTRA_TASK_ID = "taskId";
+  public static final String EXTRA_SOURCE = "source";
+  private static final String TAG = "DromeWidget";
+
+  @Override
+  public void onReceive(Context context, Intent intent) {
+    Log.d(TAG, "receiver received action=" + (intent != null ? intent.getAction() : "null"));
+    if (intent == null || !ACTION_COMPLETE.equals(intent.getAction())) {
+      return;
+    }
+
+    String taskId = intent.getStringExtra(EXTRA_TASK_ID);
+    Log.d(TAG, "receiver has taskId=" + (taskId != null && !taskId.trim().isEmpty()));
+    if (taskId == null || taskId.trim().isEmpty()) {
+      return;
+    }
+
+    if (!startHeadlessCompletion(context, taskId, "android_widget_done_receiver")) {
+      Log.w(TAG, "receiver start failed; trying no-display activity fallback");
+      openNoDisplayActivityFallback(context, taskId);
+    }
+  }
+
+  public static boolean startHeadlessCompletion(Context context, String taskId, String source) {
+    if (taskId == null || taskId.trim().isEmpty()) {
+      Log.d(TAG, "headless start skipped: missing taskId");
+      return false;
+    }
+
+    try {
+      Log.d(TAG, "attempting to start headless service source=" + source);
+      Intent serviceIntent = new Intent(context, DromeWidgetActionService.class);
+      serviceIntent.putExtra(EXTRA_TASK_ID, taskId);
+      serviceIntent.putExtra(EXTRA_SOURCE, source);
+      context.startService(serviceIntent);
+      HeadlessJsTaskService.acquireWakeLockNow(context);
+      Log.d(TAG, "service start success source=" + source);
+      return true;
+    } catch (Exception error) {
+      Log.w(
+        TAG,
+        "headless service start failed class=" + error.getClass().getName() + " message=" + error.getMessage(),
+        error
+      );
+      return false;
+    }
+  }
+
+  private void openNoDisplayActivityFallback(Context context, String taskId) {
+    try {
+      Intent fallback = new Intent(context, DromeWidgetActionActivity.class);
+      fallback.putExtra(EXTRA_TASK_ID, taskId);
+      fallback.putExtra(EXTRA_SOURCE, "android_widget_done_activity");
+      fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+      context.startActivity(fallback);
+      Log.d(TAG, "no-display activity fallback started");
+    } catch (Exception error) {
+      Log.w(
+        TAG,
+        "no-display activity fallback failed class=" + error.getClass().getName() + " message=" + error.getMessage(),
+        error
+      );
+      openDromeFallback(context, taskId);
+    }
+  }
+
+  public static void openDromeFallback(Context context, String taskId) {
+    try {
+      String uri = "drome://widget-action?action=complete&taskId=" + Uri.encode(taskId);
+      Intent fallback = new Intent(Intent.ACTION_VIEW, Uri.parse(uri));
+      fallback.setPackage(context.getPackageName());
+      fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+      context.startActivity(fallback);
+      Log.w(TAG, "visible app fallback opened");
+    } catch (Exception error) {
+      Log.w(
+        TAG,
+        "visible app fallback failed class=" + error.getClass().getName() + " message=" + error.getMessage(),
+        error
+      );
+      // If Android refuses to open the fallback, do nothing. Never complete in native code.
+    }
+  }
+}
+`;
+}
+
+function getWidgetActionActivityJava(packageName) {
+  return `package ${packageName};
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.util.Log;
+
+public class DromeWidgetActionActivity extends Activity {
+  private static final String TAG = "DromeWidget";
+
+  @Override
+  protected void onCreate(Bundle savedInstanceState) {
+    super.onCreate(savedInstanceState);
+    overridePendingTransition(0, 0);
+
+    String taskId = getIntent() != null
+      ? getIntent().getStringExtra(DromeWidgetActionReceiver.EXTRA_TASK_ID)
+      : null;
+    Log.d(TAG, "no-display activity received hasTaskId=" + (taskId != null && !taskId.trim().isEmpty()));
+
+    if (taskId != null && !taskId.trim().isEmpty()) {
+      boolean started = DromeWidgetActionReceiver.startHeadlessCompletion(
+        this,
+        taskId,
+        "android_widget_done_activity"
+      );
+      if (!started) {
+        Log.w(TAG, "no-display activity could not start headless service; opening visible fallback");
+        DromeWidgetActionReceiver.openDromeFallback(this, taskId);
+      }
+    }
+
+    finish();
+    overridePendingTransition(0, 0);
+  }
+}
+`;
+}
+
+function getWidgetActionServiceJava(packageName) {
+  return `package ${packageName};
+
+import android.content.Intent;
+import android.os.Bundle;
+
+import androidx.annotation.Nullable;
+
+import com.facebook.react.HeadlessJsTaskService;
+import com.facebook.react.bridge.Arguments;
+import com.facebook.react.jstasks.HeadlessJsTaskConfig;
+
+public class DromeWidgetActionService extends HeadlessJsTaskService {
+  private static final String TASK_NAME = "DromeWidgetDoneTask";
+
+  @Override
+  @Nullable
+  protected HeadlessJsTaskConfig getTaskConfig(Intent intent) {
+    Bundle extras = intent != null ? intent.getExtras() : null;
+    return new HeadlessJsTaskConfig(
+      TASK_NAME,
+      extras != null ? Arguments.fromBundle(extras) : Arguments.createMap(),
+      30000,
+      true
+    );
   }
 }
 `;
@@ -476,11 +663,13 @@ const widgetSecondaryButtonXml = `<?xml version="1.0" encoding="utf-8"?>
 </shape>
 `;
 
-function ensureWidgetReceiver(androidManifest) {
+function ensureWidgetManifestEntries(androidManifest) {
   const mainApplication = AndroidConfig.Manifest.getMainApplicationOrThrow(androidManifest);
   mainApplication.receiver = (mainApplication.receiver ?? []).filter(
     (receiver) => receiver?.$?.['android:name'] !== LEGACY_WIDGET_PROVIDER_NAME,
   );
+  mainApplication.service = mainApplication.service ?? [];
+  mainApplication.activity = mainApplication.activity ?? [];
 
   const existing = mainApplication.receiver.find(
     (receiver) => receiver?.$?.['android:name'] === WIDGET_PROVIDER_NAME,
@@ -508,10 +697,59 @@ function ensureWidgetReceiver(androidManifest) {
 
   if (existing) {
     Object.assign(existing, receiverConfig);
-    return androidManifest;
+  } else {
+    mainApplication.receiver.push(receiverConfig);
   }
 
-  mainApplication.receiver.push(receiverConfig);
+  const existingActionReceiver = mainApplication.receiver.find(
+    (receiver) => receiver?.$?.['android:name'] === WIDGET_ACTION_RECEIVER_NAME,
+  );
+  const actionReceiverConfig = {
+    $: {
+      'android:name': WIDGET_ACTION_RECEIVER_NAME,
+      'android:exported': 'false',
+    },
+  };
+  if (existingActionReceiver) {
+    Object.assign(existingActionReceiver, actionReceiverConfig);
+  } else {
+    mainApplication.receiver.push(actionReceiverConfig);
+  }
+
+  const existingActionService = mainApplication.service.find(
+    (service) => service?.$?.['android:name'] === WIDGET_ACTION_SERVICE_NAME,
+  );
+  const actionServiceConfig = {
+    $: {
+      'android:name': WIDGET_ACTION_SERVICE_NAME,
+      'android:exported': 'false',
+    },
+  };
+  if (existingActionService) {
+    Object.assign(existingActionService, actionServiceConfig);
+  } else {
+    mainApplication.service.push(actionServiceConfig);
+  }
+
+  const existingActionActivity = mainApplication.activity.find(
+    (activity) => activity?.$?.['android:name'] === WIDGET_ACTION_ACTIVITY_NAME,
+  );
+  const actionActivityConfig = {
+    $: {
+      'android:name': WIDGET_ACTION_ACTIVITY_NAME,
+      'android:exported': 'false',
+      'android:excludeFromRecents': 'true',
+      'android:finishOnTaskLaunch': 'true',
+      'android:noHistory': 'true',
+      'android:theme': '@android:style/Theme.NoDisplay',
+    },
+  };
+  if (existingActionActivity) {
+    Object.assign(existingActionActivity, actionActivityConfig);
+  } else {
+    mainApplication.activity.push(actionActivityConfig);
+  }
+
   return androidManifest;
 }
 
@@ -542,7 +780,7 @@ function addWidgetSnapshotPackage(contents, language) {
 
 const withAndroidQuickCaptureWidget = (config) => {
   config = withAndroidManifest(config, (manifestConfig) => {
-    manifestConfig.modResults = ensureWidgetReceiver(manifestConfig.modResults);
+    manifestConfig.modResults = ensureWidgetManifestEntries(manifestConfig.modResults);
     return manifestConfig;
   });
 
@@ -573,6 +811,18 @@ const withAndroidQuickCaptureWidget = (config) => {
         getWidgetSnapshotStoreJava(packageName),
       );
       writeFile(
+        path.join(projectRoot, 'app/src/main/java', packagePath, 'DromeWidgetActionReceiver.java'),
+        getWidgetActionReceiverJava(packageName),
+      );
+      writeFile(
+        path.join(projectRoot, 'app/src/main/java', packagePath, 'DromeWidgetActionService.java'),
+        getWidgetActionServiceJava(packageName),
+      );
+      writeFile(
+        path.join(projectRoot, 'app/src/main/java', packagePath, 'DromeWidgetActionActivity.java'),
+        getWidgetActionActivityJava(packageName),
+      );
+      writeFile(
         path.join(projectRoot, 'app/src/main/java', packagePath, 'DromeWidgetSnapshotModule.java'),
         getWidgetSnapshotModuleJava(packageName),
       );
@@ -597,5 +847,5 @@ const withAndroidQuickCaptureWidget = (config) => {
 module.exports = createRunOncePlugin(
   withAndroidQuickCaptureWidget,
   'with-android-execution-widget',
-  '2.0.0',
+  '2.2.0',
 );

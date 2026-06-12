@@ -20,6 +20,7 @@ import { parseQuickCaptureDeepLink, setPendingQuickCaptureDraft } from '@/utils/
 import { initRevenueCat } from '@/utils/subscription';
 import { initSyncListeners, restoreCloudData } from '@/utils/sync';
 import { completeTask } from '@/utils/taskManager';
+import { getLastWidgetHeadlessResult } from '@/utils/widgetHeadlessTask';
 import { claimWidgetAction, parseWidgetDeepLink, refreshWidgetSnapshotForUser } from '@/utils/widgetSnapshot';
 import '@/utils/i18n';
 
@@ -73,6 +74,15 @@ function RootNavigator() {
       cleanupNotifications?.();
     };
   }, [router]);
+
+  useEffect(() => {
+    if (!__DEV__) return;
+    void getLastWidgetHeadlessResult().then((result) => {
+      if (result) {
+        console.log('[widget-headless] last result', result);
+      }
+    });
+  }, []);
 
   const refreshWidgetForLifecycle = useCallback(
     (source: string, force = false) => {

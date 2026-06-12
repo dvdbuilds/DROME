@@ -2,6 +2,8 @@ import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { Platform } from 'react-native';
 
 import { forceSyncNow } from './syncStatus';
+import { supabase } from './supabase';
+import { refreshWidgetSnapshotForUser } from './widgetSnapshot';
 
 export const BACKGROUND_SYNC_TASK = 'drome-background-sync';
 
@@ -34,7 +36,8 @@ export async function registerBackgroundSync() {
     if (!taskDefined) {
       TaskManager.defineTask(BACKGROUND_SYNC_TASK, async () => {
         const result = await forceSyncNow('background');
-        return result.ok
+        const widgetRefresh = await refreshWidgetSnapshotForBackground();
+        return result.ok || widgetRefresh.ok
           ? BackgroundFetch.BackgroundFetchResult.NewData
           : BackgroundFetch.BackgroundFetchResult.NoData;
       });
@@ -61,6 +64,27 @@ export async function registerBackgroundSync() {
       console.warn('[background-sync] registration skipped:', error?.message ?? error);
     }
     return { ok: false, reason: 'register_failed' };
+  }
+}
+
+async function refreshWidgetSnapshotForBackground() {
+  if (Platform.OS !== 'android') {
+    return { ok: false, reason: 'unsupported_platform' };
+  }
+
+  try {
+    const { data } = await supabase.auth.getSession();
+    const userId = data?.session?.user?.id;
+    if (!userId) {
+      return { ok: false, reason: 'missing_user' };
+    }
+
+    return refreshWidgetSnapshotForUser(userId, { source: 'background_sync' });
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[background-sync] widget refresh skipped:', error?.message ?? error);
+    }
+    return { ok: false, reason: 'widget_refresh_failed' };
   }
 }
 

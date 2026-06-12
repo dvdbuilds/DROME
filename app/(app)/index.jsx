@@ -78,6 +78,7 @@ import {
 } from '@/utils/rhythmDue';
 import { stableItemKey } from '@/utils/dedupe';
 import { refreshWidgetSnapshotForUser } from '@/utils/widgetSnapshot';
+import { getLastWidgetHeadlessResult } from '@/utils/widgetHeadlessTask';
 import FloatingActionMenu from '@/components/FloatingActionMenu';
 
 const UI = {
@@ -279,6 +280,8 @@ export default function HomeScreen() {
   const breakdownTaskSignatureRef = useRef(null);
   const selectedTaskTrackedRef = useRef(null);
   const surfacedRhythmTrackedRef = useRef(new Set());
+  const loadQueueRef = useRef(null);
+  const processedHeadlessResultRef = useRef(null);
 
   const cardTranslateX = useSharedValue(0);
   const cardOpacity = useSharedValue(1);
@@ -397,20 +400,58 @@ export default function HomeScreen() {
     };
   }, [currentTask, queue, user?.id]);
 
+  const checkHeadlessCompletionAndRefresh = useCallback(async (source = 'unknown') => {
+    if (!user?.id) return false;
+
+    try {
+      const result = await getLastWidgetHeadlessResult();
+      const resultKey = result?.finishedAt ?? result?.startedAt ?? null;
+      const shouldRefresh = Boolean(result?.completeOk && resultKey && processedHeadlessResultRef.current !== resultKey);
+      if (__DEV__) {
+        console.log('[home] headless completion check', {
+          source,
+          detectedHeadlessCompletion: shouldRefresh,
+          completeOk: Boolean(result?.completeOk),
+        });
+      }
+
+      if (!shouldRefresh) {
+        return false;
+      }
+
+      processedHeadlessResultRef.current = resultKey;
+      setSkippedTaskId(null);
+      setSmartSelection(null);
+      setBreakdownTaskId(null);
+      await loadQueueRef.current?.();
+      return true;
+    } catch (error) {
+      if (__DEV__) {
+        console.warn('[home] headless completion check skipped:', error?.message ?? error);
+      }
+      return false;
+    }
+  }, [user?.id]);
+
   useEffect(() => {
     if (!user?.id) return undefined;
     const subscription = AppState.addEventListener('change', (nextState) => {
       const wasInactive = appStateRef.current !== 'active';
       appStateRef.current = nextState;
       if (nextState === 'active' && wasInactive) {
+        if (__DEV__) {
+          console.log('[home] app active refresh started');
+        }
         void trackWorkActivity('app_opened', { userId: user.id });
+        void checkHeadlessCompletionAndRefresh('app_active');
+        void loadQueueRef.current?.();
         void refreshWidgetSnapshotForUser(user.id, { source: 'home_app_active' });
       } else if (nextState !== 'active') {
         void refreshWidgetSnapshotForUser(user.id, { source: 'home_app_background' });
       }
     });
     return () => subscription.remove();
-  }, [user?.id]);
+  }, [checkHeadlessCompletionAndRefresh, user?.id]);
 
   const mergeDueRhythmItems = useCallback(async (items = []) => {
     if (!user?.id) return items;
@@ -491,6 +532,17 @@ export default function HomeScreen() {
         sessionTrackedRef.current = true;
       }
       setSkippedTaskId((id) => (executableItems.some((task) => task.id === id) ? id : null));
+      setSmartSelection((selection) => {
+        const stillActive = selection?.taskId
+          ? executableItems.some((task) => task.id === selection.taskId)
+          : false;
+        if (__DEV__ && selection?.taskId && !stillActive) {
+          console.log('[home] stale smart selection cleared', {
+            staleSmartSelectionCleared: true,
+          });
+        }
+        return stillActive ? selection : null;
+      });
       return { tasks: executableItems, session: effectiveSessionState };
     } catch (error) {
       console.warn('[home] queue load failed:', error?.message ?? error);
@@ -500,6 +552,15 @@ export default function HomeScreen() {
       setIsLoading(false);
     }
   }, [focusTaskId, mergeDueRhythmItems, user?.id]);
+
+  useEffect(() => {
+    loadQueueRef.current = loadQueue;
+    return () => {
+      if (loadQueueRef.current === loadQueue) {
+        loadQueueRef.current = null;
+      }
+    };
+  }, [loadQueue]);
 
   useEffect(() => {
     void loadQueue();
@@ -515,8 +576,12 @@ export default function HomeScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      if (__DEV__) {
+        console.log('[home] focus refresh started');
+      }
+      void checkHeadlessCompletionAndRefresh('focus');
       void loadQueue();
-    }, [loadQueue]),
+    }, [checkHeadlessCompletionAndRefresh, loadQueue]),
   );
 
   const cardAnimatedStyle = useAnimatedStyle(() => ({

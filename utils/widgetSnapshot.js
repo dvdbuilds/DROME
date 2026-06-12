@@ -3,6 +3,7 @@ import { NativeModules, Platform } from 'react-native';
 
 import { formatDisplayDate, formatDisplayTime } from './dateTime';
 import { LOCAL_COLLECTIONS, getLocalItems, materializeLocalItem } from './localStore';
+import { getDueRhythmExecutionItems } from './rhythmDue';
 
 export const WIDGET_SNAPSHOT_KEY = 'drome_widget_snapshot_v1';
 
@@ -60,6 +61,99 @@ function taskMatchesSnapshot(task = {}, snapshot = {}) {
     .filter(Boolean)
     .map(String)
     .includes(target);
+}
+
+function parseRhythmWidgetId(value) {
+  const parts = String(value ?? '').split(':');
+  if (parts[0] !== 'rhythm' && parts[0] !== 'rhythm_instance') {
+    return { rhythmId: null, dueKey: null };
+  }
+
+  return {
+    rhythmId: parts[1] ?? null,
+    dueKey: parts.length > 2 ? parts.slice(2).join(':') : null,
+  };
+}
+
+function itemIdentityValues(item = {}) {
+  return [
+    item.id,
+    item.local_id,
+    item.remote_id,
+    item.task_id,
+    item.rhythm_id,
+    item.local_rhythm_id,
+    item.due_key,
+    item.completed_due_key,
+    item.data?.id,
+    item.data?.local_id,
+    item.data?.remote_id,
+    item.data?.task_id,
+    item.data?.rhythm_id,
+  ]
+    .filter(Boolean)
+    .map(String);
+}
+
+function buildCompletedIdentity(options = {}) {
+  const values = [
+    options.completedTaskId,
+    options.completedResolvedTaskId,
+    ...(Array.isArray(options.completedTaskIds) ? options.completedTaskIds : []),
+    ...itemIdentityValues(options.completedItem),
+  ]
+    .filter(Boolean)
+    .map(String);
+
+  const ids = new Set(values);
+  const rhythmMatches = [];
+  for (const value of values) {
+    const parsed = parseRhythmWidgetId(value);
+    if (parsed.rhythmId) {
+      ids.add(parsed.rhythmId);
+      if (parsed.dueKey) ids.add(parsed.dueKey);
+      rhythmMatches.push(parsed);
+    }
+  }
+
+  const completedItemRhythmId = options.completedItem?.rhythm_id ?? options.completedItem?.local_rhythm_id;
+  const completedItemDueKey = options.completedItem?.due_key ?? options.completedItem?.completed_due_key;
+  if (completedItemRhythmId) {
+    ids.add(String(completedItemRhythmId));
+    rhythmMatches.push({
+      rhythmId: String(completedItemRhythmId),
+      dueKey: completedItemDueKey ? String(completedItemDueKey) : null,
+    });
+  }
+  if (completedItemDueKey) ids.add(String(completedItemDueKey));
+
+  return { ids, rhythmMatches };
+}
+
+function snapshotMatchesCompleted(snapshot = {}, completedIdentity = {}) {
+  const snapshotTaskId = snapshot?.taskId ? String(snapshot.taskId) : null;
+  if (!snapshotTaskId || completedIdentity.ids?.size === 0) {
+    return false;
+  }
+
+  if (completedIdentity.ids.has(snapshotTaskId)) {
+    return true;
+  }
+
+  const snapshotRhythm = parseRhythmWidgetId(snapshotTaskId);
+  if (!snapshotRhythm.rhythmId) {
+    return false;
+  }
+
+  return (completedIdentity.rhythmMatches ?? []).some((completed) => {
+    if (!completed?.rhythmId || String(completed.rhythmId) !== String(snapshotRhythm.rhythmId)) {
+      return false;
+    }
+    if (completed.dueKey && snapshotRhythm.dueKey) {
+      return String(completed.dueKey) === String(snapshotRhythm.dueKey);
+    }
+    return Boolean(completed.dueKey || snapshotRhythm.dueKey);
+  });
 }
 
 export function normalizeWidgetSnapshot(snapshot = {}) {
@@ -206,17 +300,27 @@ export async function getTodayWidgetProgress(userId, activeCount = 0) {
 
 async function getLocalTaskProgressInputs(userId) {
   const taskItems = await getLocalItems(LOCAL_COLLECTIONS.tasks, userId, { includeDeleted: false });
+  const rhythmItems = await getLocalItems(LOCAL_COLLECTIONS.rhythms, userId, { includeDeleted: false });
   const tasks = taskItems.map(materializeLocalItem).filter(Boolean);
+  const rhythms = rhythmItems.map(materializeLocalItem).filter(Boolean);
   const doneToday = tasks
     .filter((task) => task?.status === 'completed' && isToday(task.completed_at ?? task.updated_at))
     .length;
+  const doneRhythmsToday = rhythms
+    .filter((rhythm) => isToday(rhythm.last_completed_at))
+    .length;
   const activeTasks = tasks.filter((task) => !isInactiveTask(task));
+  const dueRhythmItems = getDueRhythmExecutionItems(rhythms, new Date());
 
   return {
     tasks,
     activeTasks,
-    doneToday,
-    remainingToday: activeTasks.length,
+    rhythms,
+    dueRhythmItems,
+    doneTasksToday: doneToday,
+    doneRhythmsToday,
+    doneToday: doneToday + doneRhythmsToday,
+    remainingToday: activeTasks.length + dueRhythmItems.length,
   };
 }
 
@@ -228,7 +332,14 @@ export async function refreshWidgetSnapshotForUser(userId, options = {}) {
   try {
     const hasCurrentTaskOption = hasOwn(options, 'currentTask');
     const previousSnapshot = await getWidgetSnapshot();
-    const { tasks, activeTasks, doneToday, remainingToday: localRemainingToday } =
+    const {
+      tasks,
+      activeTasks,
+      doneToday,
+      doneTasksToday,
+      doneRhythmsToday,
+      remainingToday: localRemainingToday,
+    } =
       await getLocalTaskProgressInputs(userId);
     const remainingToday =
       options.remainingToday != null
@@ -245,7 +356,12 @@ export async function refreshWidgetSnapshotForUser(userId, options = {}) {
         : true
       : false;
     const shouldReplaceTask = hasCurrentTaskOption;
-    const shouldPreservePreviousTask = !shouldReplaceTask && previousTaskStillActive;
+    const completedIdentity = buildCompletedIdentity(options);
+    const clearCompletedRequested =
+      options.mode === 'clear-completed' || options.clearCompleted === true || Boolean(options.completedTaskId);
+    const clearCompletedMatch =
+      clearCompletedRequested && snapshotMatchesCompleted(previousSnapshot, completedIdentity);
+    const shouldPreservePreviousTask = !shouldReplaceTask && previousTaskStillActive && !clearCompletedMatch;
     const currentTask = shouldReplaceTask ? options.currentTask ?? null : null;
     const snapshot = shouldReplaceTask
       ? buildWidgetSnapshotFromTask(currentTask, progress)
@@ -260,7 +376,7 @@ export async function refreshWidgetSnapshotForUser(userId, options = {}) {
         : normalizeWidgetSnapshot({
             taskId: null,
             taskTitle: null,
-            dueText: null,
+            dueText: clearCompletedMatch ? 'Finding your next action...' : null,
             doneToday: progress.doneToday,
             targetToday: progress.targetToday,
             progressPercent: progress.progressPercent,
@@ -275,9 +391,15 @@ export async function refreshWidgetSnapshotForUser(userId, options = {}) {
         hasCurrentTaskOption,
         preservedPreviousTask: shouldPreservePreviousTask,
         replacedTask: shouldReplaceTask,
+        completedTaskId: options.completedTaskId ?? null,
+        previousSnapshotTaskId: previousSnapshot?.taskId ?? null,
+        clearCompletedMatch,
+        clearedTask: clearCompletedMatch || (!shouldReplaceTask && !shouldPreservePreviousTask),
         taskIdWritten: saved.taskId,
         hasTask: Boolean(saved.taskId && saved.taskTitle),
         remainingToday: progress.remainingToday,
+        doneTasksToday,
+        doneRhythmsToday,
         doneToday: progress.doneToday,
         targetToday: progress.targetToday,
         progressPercent: progress.progressPercent,
@@ -294,8 +416,8 @@ export async function refreshWidgetSnapshotForUser(userId, options = {}) {
 }
 
 // Android widgets redraw from SharedPreferences, but DROME's next-action choice is JS/app-state
-// driven. This keeps refreshes tied to high-signal app lifecycle moments for now; a true
-// periodic background refresh should be added later only after widget behavior is stable.
+// driven. Home remains the only source of truth for replacing the task; background refreshes
+// are opportunistic and preserve/clear the saved task instead of selecting their own queue item.
 
 function safeDecode(value) {
   if (value == null) return null;

@@ -319,7 +319,7 @@ export async function handleWidgetDoneHeadlessTask(data = {}) {
 
     const refresh = await refreshWidgetSnapshotForUser(userId, {
       source: 'widget_headless_done',
-      mode: 'clear-completed',
+      mode: 'replace-from-shared-selector',
       completedTaskId: taskId,
       completedResolvedTaskId: taskResolution.completionTaskId,
       completedTaskIds: [taskResolution.rhythmId, taskResolution.dueKey].filter(Boolean),

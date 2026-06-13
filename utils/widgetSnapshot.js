@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NativeModules, Platform } from 'react-native';
 
+import { getCurrentExecutionAction } from './currentActionSelector';
 import { formatDisplayDate, formatDisplayTime } from './dateTime';
 import { LOCAL_COLLECTIONS, getLocalItems, materializeLocalItem } from './localStore';
 import { getDueRhythmExecutionItems } from './rhythmDue';
@@ -332,6 +333,7 @@ export async function refreshWidgetSnapshotForUser(userId, options = {}) {
   try {
     const hasCurrentTaskOption = hasOwn(options, 'currentTask');
     const previousSnapshot = await getWidgetSnapshot();
+    const sharedSelectorRequested = options.mode === 'replace-from-shared-selector';
     const {
       tasks,
       activeTasks,
@@ -355,31 +357,50 @@ export async function refreshWidgetSnapshotForUser(userId, options = {}) {
         ? !isInactiveTask(previousTaskMatch)
         : true
       : false;
-    const shouldReplaceTask = hasCurrentTaskOption;
     const completedIdentity = buildCompletedIdentity(options);
     const clearCompletedRequested =
-      options.mode === 'clear-completed' || options.clearCompleted === true || Boolean(options.completedTaskId);
+      options.mode === 'clear-completed' ||
+      sharedSelectorRequested ||
+      options.clearCompleted === true ||
+      Boolean(options.completedTaskId);
     const clearCompletedMatch =
       clearCompletedRequested && snapshotMatchesCompleted(previousSnapshot, completedIdentity);
+    const sharedSelection = sharedSelectorRequested
+      ? await getCurrentExecutionAction(userId, {
+          source: options.source ?? 'widget_refresh',
+          completedTaskId: options.completedTaskId,
+          completedResolvedTaskId: options.completedResolvedTaskId,
+          completedTaskIds: options.completedTaskIds,
+          completedItem: options.completedItem,
+        })
+      : null;
+    const selectorTask = sharedSelection?.currentTask ?? null;
+    const selectorQueue = sharedSelection?.queue ?? null;
+    const selectorRemainingToday = Array.isArray(selectorQueue) ? selectorQueue.length : null;
+    const effectiveRemainingToday = selectorRemainingToday ?? remainingToday;
+    const effectiveProgress = selectorRemainingToday == null
+      ? progress
+      : buildWidgetProgress(doneToday, effectiveRemainingToday);
+    const shouldReplaceTask = hasCurrentTaskOption || (sharedSelectorRequested && Boolean(selectorTask));
     const shouldPreservePreviousTask = !shouldReplaceTask && previousTaskStillActive && !clearCompletedMatch;
-    const currentTask = shouldReplaceTask ? options.currentTask ?? null : null;
+    const currentTask = hasCurrentTaskOption ? options.currentTask ?? null : selectorTask;
     const snapshot = shouldReplaceTask
-      ? buildWidgetSnapshotFromTask(currentTask, progress)
+      ? buildWidgetSnapshotFromTask(currentTask, effectiveProgress)
       : shouldPreservePreviousTask
         ? normalizeWidgetSnapshot({
             ...previousSnapshot,
-            doneToday: progress.doneToday,
-            targetToday: progress.targetToday,
-            progressPercent: progress.progressPercent,
+            doneToday: effectiveProgress.doneToday,
+            targetToday: effectiveProgress.targetToday,
+            progressPercent: effectiveProgress.progressPercent,
             updatedAt: new Date().toISOString(),
           })
         : normalizeWidgetSnapshot({
             taskId: null,
             taskTitle: null,
             dueText: clearCompletedMatch ? 'Finding your next action...' : null,
-            doneToday: progress.doneToday,
-            targetToday: progress.targetToday,
-            progressPercent: progress.progressPercent,
+            doneToday: effectiveProgress.doneToday,
+            targetToday: effectiveProgress.targetToday,
+            progressPercent: effectiveProgress.progressPercent,
             updatedAt: new Date().toISOString(),
           });
     const saved = await saveWidgetSnapshot(snapshot);
@@ -387,22 +408,29 @@ export async function refreshWidgetSnapshotForUser(userId, options = {}) {
     if (__DEV__) {
       console.log('[widget-snapshot] refreshed', {
         source: options.source ?? 'unknown',
-        mode: shouldReplaceTask ? 'replace-task' : 'progress-only',
+        mode: sharedSelectorRequested
+          ? 'replace-from-shared-selector'
+          : shouldReplaceTask
+            ? 'replace-task'
+            : 'progress-only',
         hasCurrentTaskOption,
         preservedPreviousTask: shouldPreservePreviousTask,
         replacedTask: shouldReplaceTask,
+        sharedSelectorRequested,
+        sharedSelectorCandidateCount: selectorQueue?.length ?? null,
+        sharedSelectorSelectedId: selectorTask?.id ?? null,
         completedTaskId: options.completedTaskId ?? null,
         previousSnapshotTaskId: previousSnapshot?.taskId ?? null,
         clearCompletedMatch,
         clearedTask: clearCompletedMatch || (!shouldReplaceTask && !shouldPreservePreviousTask),
         taskIdWritten: saved.taskId,
         hasTask: Boolean(saved.taskId && saved.taskTitle),
-        remainingToday: progress.remainingToday,
+        remainingToday: effectiveProgress.remainingToday,
         doneTasksToday,
         doneRhythmsToday,
-        doneToday: progress.doneToday,
-        targetToday: progress.targetToday,
-        progressPercent: progress.progressPercent,
+        doneToday: effectiveProgress.doneToday,
+        targetToday: effectiveProgress.targetToday,
+        progressPercent: effectiveProgress.progressPercent,
       });
     }
 
@@ -415,9 +443,8 @@ export async function refreshWidgetSnapshotForUser(userId, options = {}) {
   }
 }
 
-// Android widgets redraw from SharedPreferences, but DROME's next-action choice is JS/app-state
-// driven. Home remains the only source of truth for replacing the task; background refreshes
-// are opportunistic and preserve/clear the saved task instead of selecting their own queue item.
+// Android widgets redraw from SharedPreferences. Home and silent widget Done both use
+// currentActionSelector for replacement so the widget does not drift to a different action.
 
 function safeDecode(value) {
   if (value == null) return null;

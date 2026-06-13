@@ -34,12 +34,14 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.util.Log;
 import android.widget.RemoteViews;
 
 public class DromeExecutionWidgetProvider extends AppWidgetProvider {
   private static final String HOME_URI = "drome://";
   private static final String DONE_URI = "drome://widget-action?action=complete";
   private static final String LOCK_IN_URI = "drome://widget-action?action=lock-in";
+  private static final String TAG = "DromeWidget";
 
   @Override
   public void onUpdate(Context context, AppWidgetManager appWidgetManager, int[] appWidgetIds) {
@@ -98,20 +100,38 @@ public class DromeExecutionWidgetProvider extends AppWidgetProvider {
       && !snapshot.taskId.trim().isEmpty()
       && snapshot.taskTitle != null
       && !snapshot.taskTitle.trim().isEmpty();
+    boolean isCompleting = snapshot.isCompleting();
+    boolean transientExpired = snapshot.isTransientExpired();
+    Log.d(
+      TAG,
+      "provider read transientState=" + snapshot.transientState
+        + " isCompleting=" + isCompleting
+        + " transientExpired=" + transientExpired
+    );
 
     RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.drome_execution_widget);
 
-    String title = hasTask ? snapshot.taskTitle : "Open DROME";
-    String contextText = hasTask
-      ? (snapshot.dueText != null && !snapshot.dueText.trim().isEmpty() ? snapshot.dueText : "Next action")
+    String fallbackContext = snapshot.dueText != null && !snapshot.dueText.trim().isEmpty()
+      ? snapshot.dueText
       : "Your next action will appear here.";
-    String progressText = hasTask
+    String title = isCompleting ? "Done" : (hasTask ? snapshot.taskTitle : "Open DROME");
+    String contextText = isCompleting
+      ? "Updating next action..."
+      : hasTask
+      ? (snapshot.dueText != null && !snapshot.dueText.trim().isEmpty() ? snapshot.dueText : "Next action")
+      : fallbackContext;
+    String progressText = isCompleting
+      ? "Nice. Refreshing..."
+      : hasTask
       ? snapshot.doneToday + (snapshot.doneToday == 1 ? " done today" : " done today")
       : "Open DROME to refresh.";
+    if (isCompleting) {
+      Log.d(TAG, "provider rendering completing feedback");
+    }
 
     views.setTextViewText(R.id.drome_widget_task_title, title);
     views.setTextViewText(R.id.drome_widget_context, contextText);
-    views.setProgressBar(R.id.drome_widget_progress, 100, hasTask ? snapshot.progressPercent : 0, false);
+    views.setProgressBar(R.id.drome_widget_progress, 100, hasTask || isCompleting ? snapshot.progressPercent : 0, false);
     views.setTextViewText(R.id.drome_widget_progress_text, progressText);
 
     views.setOnClickPendingIntent(
@@ -165,6 +185,11 @@ public class DromeWidgetActionReceiver extends BroadcastReceiver {
     if (taskId == null || taskId.trim().isEmpty()) {
       return;
     }
+
+    boolean completingWritten = DromeWidgetSnapshotStore.writeCompleting(context, taskId);
+    Log.d(TAG, "receiver writeCompleting commitSuccess=" + completingWritten);
+    DromeExecutionWidgetProvider.updateAllWidgets(context);
+    Log.d(TAG, "receiver updateAllWidgets called after completing write");
 
     if (!startHeadlessCompletion(context, taskId, "android_widget_done_receiver")) {
       Log.w(TAG, "receiver start failed; trying no-display activity fallback");
@@ -310,6 +335,7 @@ function getWidgetSnapshotStoreJava(packageName) {
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.util.Log;
 
 public final class DromeWidgetSnapshotStore {
   private static final String PREFS_NAME = "drome_widget_snapshot";
@@ -320,10 +346,16 @@ public final class DromeWidgetSnapshotStore {
   private static final String KEY_TARGET_TODAY = "targetToday";
   private static final String KEY_PROGRESS_PERCENT = "progressPercent";
   private static final String KEY_UPDATED_AT = "updatedAt";
+  private static final String KEY_TRANSIENT_STATE = "transientState";
+  private static final String KEY_TRANSIENT_TASK_ID = "transientTaskId";
+  private static final String KEY_TRANSIENT_UPDATED_AT = "transientUpdatedAt";
+  private static final String TRANSIENT_COMPLETING = "completing";
+  private static final long TRANSIENT_TTL_MS = 60000L;
+  private static final String TAG = "DromeWidget";
 
   private DromeWidgetSnapshotStore() {}
 
-  public static void write(
+  public static boolean write(
     Context context,
     String taskId,
     String taskTitle,
@@ -344,7 +376,30 @@ public final class DromeWidgetSnapshotStore {
     editor.putInt(KEY_DONE_TODAY, Math.max(0, doneToday));
     editor.putInt(KEY_TARGET_TODAY, Math.max(0, targetToday));
     editor.putInt(KEY_PROGRESS_PERCENT, clampPercent(progressPercent));
-    editor.apply();
+    editor.remove(KEY_TRANSIENT_STATE);
+    editor.remove(KEY_TRANSIENT_TASK_ID);
+    editor.remove(KEY_TRANSIENT_UPDATED_AT);
+    boolean commitSuccess = editor.commit();
+    Log.d(TAG, "final snapshot write commit success=" + commitSuccess + " cleared transient state");
+    return commitSuccess;
+  }
+
+  public static boolean writeCompleting(Context context, String taskId) {
+    Log.d(TAG, "writeCompleting called hasTaskId=" + (taskId != null && !taskId.trim().isEmpty()));
+    if (taskId == null || taskId.trim().isEmpty()) {
+      return false;
+    }
+
+    SharedPreferences.Editor editor = context
+      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit();
+
+    editor.putString(KEY_TRANSIENT_STATE, TRANSIENT_COMPLETING);
+    editor.putString(KEY_TRANSIENT_TASK_ID, taskId);
+    editor.putLong(KEY_TRANSIENT_UPDATED_AT, System.currentTimeMillis());
+    boolean commitSuccess = editor.commit();
+    Log.d(TAG, "writeCompleting commit success=" + commitSuccess);
+    return commitSuccess;
   }
 
   private static void putString(SharedPreferences.Editor editor, String key, String value) {
@@ -369,7 +424,10 @@ public final class DromeWidgetSnapshotStore {
       prefs.getInt(KEY_DONE_TODAY, 0),
       prefs.getInt(KEY_TARGET_TODAY, 0),
       prefs.getInt(KEY_PROGRESS_PERCENT, 0),
-      prefs.getString(KEY_UPDATED_AT, null)
+      prefs.getString(KEY_UPDATED_AT, null),
+      prefs.getString(KEY_TRANSIENT_STATE, null),
+      prefs.getString(KEY_TRANSIENT_TASK_ID, null),
+      prefs.getLong(KEY_TRANSIENT_UPDATED_AT, 0L)
     );
   }
 
@@ -381,6 +439,9 @@ public final class DromeWidgetSnapshotStore {
     public final int targetToday;
     public final int progressPercent;
     public final String updatedAt;
+    public final String transientState;
+    public final String transientTaskId;
+    public final long transientUpdatedAt;
 
     Snapshot(
       String taskId,
@@ -389,7 +450,10 @@ public final class DromeWidgetSnapshotStore {
       int doneToday,
       int targetToday,
       int progressPercent,
-      String updatedAt
+      String updatedAt,
+      String transientState,
+      String transientTaskId,
+      long transientUpdatedAt
     ) {
       this.taskId = taskId;
       this.taskTitle = taskTitle;
@@ -398,6 +462,34 @@ public final class DromeWidgetSnapshotStore {
       this.targetToday = targetToday;
       this.progressPercent = progressPercent;
       this.updatedAt = updatedAt;
+      this.transientState = transientState;
+      this.transientTaskId = transientTaskId;
+      this.transientUpdatedAt = transientUpdatedAt;
+    }
+
+    public boolean isCompleting() {
+      if (!TRANSIENT_COMPLETING.equals(transientState)) {
+        return false;
+      }
+
+      if (transientTaskId == null || transientTaskId.trim().isEmpty()) {
+        return false;
+      }
+
+      return !isTransientExpired();
+    }
+
+    public boolean isTransientExpired() {
+      if (!TRANSIENT_COMPLETING.equals(transientState)) {
+        return false;
+      }
+
+      if (transientUpdatedAt <= 0L) {
+        return true;
+      }
+
+      long ageMs = System.currentTimeMillis() - transientUpdatedAt;
+      return ageMs < 0L || ageMs > TRANSIENT_TTL_MS;
     }
   }
 }
@@ -409,6 +501,8 @@ function getWidgetSnapshotModuleJava(packageName) {
 
 import androidx.annotation.NonNull;
 
+import android.util.Log;
+
 import com.facebook.react.bridge.Promise;
 import com.facebook.react.bridge.ReactApplicationContext;
 import com.facebook.react.bridge.ReactContextBaseJavaModule;
@@ -416,6 +510,8 @@ import com.facebook.react.bridge.ReactMethod;
 import com.facebook.react.bridge.ReadableMap;
 
 public class DromeWidgetSnapshotModule extends ReactContextBaseJavaModule {
+  private static final String TAG = "DromeWidget";
+
   public DromeWidgetSnapshotModule(ReactApplicationContext reactContext) {
     super(reactContext);
   }
@@ -437,7 +533,7 @@ public class DromeWidgetSnapshotModule extends ReactContextBaseJavaModule {
       int targetToday = getInt(snapshot, "targetToday");
       int progressPercent = getInt(snapshot, "progressPercent");
 
-      DromeWidgetSnapshotStore.write(
+      boolean commitSuccess = DromeWidgetSnapshotStore.write(
         getReactApplicationContext(),
         taskId,
         taskTitle,
@@ -447,7 +543,9 @@ public class DromeWidgetSnapshotModule extends ReactContextBaseJavaModule {
         progressPercent,
         updatedAt
       );
+      Log.d(TAG, "final JS snapshot commitSuccess=" + commitSuccess);
       DromeExecutionWidgetProvider.updateAllWidgets(getReactApplicationContext());
+      Log.d(TAG, "updateAllWidgets called after final JS snapshot");
       promise.resolve(true);
     } catch (Exception error) {
       promise.reject("E_DROME_WIDGET_SNAPSHOT", error);
@@ -847,5 +945,5 @@ const withAndroidQuickCaptureWidget = (config) => {
 module.exports = createRunOncePlugin(
   withAndroidQuickCaptureWidget,
   'with-android-execution-widget',
-  '2.2.0',
+  '2.3.0',
 );

@@ -59,15 +59,14 @@ import {
   getMomentumState,
   normalizeDifficultyLevel,
   scoreTaskForExecution,
-  selectNextExecutableTask,
 } from '@/utils/executionEngine';
+import { selectCurrentExecutionAction } from '@/utils/currentActionSelector';
 import { getBehavioralProfile, refreshBehavioralProfileIfStale } from '@/utils/behavioralProfile';
 import {
   completeTask,
   getExecutionQueue,
   getSessionState,
   getTaskDurationSignal,
-  selectNextTask,
   skipTask,
 } from '@/utils/taskManager';
 import { restoreRecentWorkPeriods, trackWorkActivity } from '@/utils/workPeriods';
@@ -299,23 +298,21 @@ export default function HomeScreen() {
     }),
     [behavioralProfile, executionMomentumState, profile, sessionState],
   );
-  const preferredTask =
-    selectNextExecutableTask(queue, executionContext) ??
-    selectNextTask(queue, profile, sessionState);
-  const alternateQueue = skippedTaskId
-    ? queue.filter((task) => task.id !== skippedTaskId)
-    : queue;
-  const alternateTask =
-    selectNextExecutableTask(alternateQueue, executionContext) ??
-    selectNextTask(alternateQueue, profile, sessionState);
-  const smartSelectedTask = smartSelection?.taskId
-    ? queue.find((task) => task.id === smartSelection.taskId)
-    : null;
-  const focusedTask =
-    typeof focusTaskId === 'string'
-      ? queue.find((task) => task.id === focusTaskId)
-      : null;
-  const currentTask = focusedTask ?? smartSelectedTask ?? alternateTask ?? preferredTask;
+  const currentActionSelection = useMemo(
+    () =>
+      selectCurrentExecutionAction({
+        queue,
+        executionContext,
+        profile,
+        sessionState,
+        smartSelection,
+        focusTaskId,
+        skippedTaskId,
+        source: 'home',
+      }),
+    [executionContext, focusTaskId, profile, queue, sessionState, skippedTaskId, smartSelection],
+  );
+  const currentTask = currentActionSelection.currentTask;
   const currentTaskId = currentTask?.id ?? null;
   const currentTaskTitle = currentTask?.title ?? '';
   const currentTaskSkipCount = currentTask?.skip_count ?? 0;

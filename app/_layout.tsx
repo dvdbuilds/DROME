@@ -4,7 +4,7 @@ import * as Linking from 'expo-linking';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useRef } from 'react';
-import { AppState } from 'react-native';
+import { AppState, DeviceEventEmitter, NativeModules, Platform } from 'react-native';
 import 'react-native-reanimated';
 
 import ErrorBoundary from '@/components/ErrorBoundary';
@@ -16,7 +16,11 @@ import { initSentry, Sentry, setSentryUserContext } from '@/services/monitoring/
 import { AuthProvider, useAuth } from '@/utils/AuthContext';
 import { registerBackgroundSync } from '@/utils/backgroundSync';
 import { initNotificationListeners } from '@/utils/notifications';
-import { parseQuickCaptureDeepLink, setPendingQuickCaptureDraft } from '@/utils/quickCapture';
+import {
+  normalizeQuickCapturePayload,
+  parseQuickCaptureDeepLink,
+  setPendingQuickCapturePayload,
+} from '@/utils/quickCapture';
 import { initRevenueCat } from '@/utils/subscription';
 import { initSyncListeners, restoreCloudData } from '@/utils/sync';
 import { completeTask } from '@/utils/taskManager';
@@ -213,11 +217,12 @@ function RootNavigator() {
             route: quickCapture.route,
             path: quickCapture.path,
             hasText: Boolean(quickCapture.text),
+            captureSource: quickCapture.source,
           });
         }
 
         if (quickCapture.text) {
-          await setPendingQuickCaptureDraft(quickCapture.text).catch((error) => {
+          await setPendingQuickCapturePayload(quickCapture.payload, { source: quickCapture.source }).catch((error) => {
             if (__DEV__) {
               console.warn('[quick-capture-link] draft park skipped:', error?.message ?? error);
             }
@@ -226,7 +231,9 @@ function RootNavigator() {
 
         router.replace({
           pathname: '/quick-capture',
-          params: quickCapture.text ? { text: quickCapture.text } : {},
+          params: quickCapture.text
+            ? { text: quickCapture.text, source: quickCapture.source }
+            : { source: quickCapture.source },
         });
         return true;
       }
@@ -255,6 +262,76 @@ function RootNavigator() {
     [handleWidgetAction, router],
   );
 
+  const handleExternalCapturePayload = useCallback(
+    async (payloadInput: Record<string, unknown> | null, source: string) => {
+      const payload = normalizeQuickCapturePayload(payloadInput ?? {}, { source });
+      if (__DEV__) {
+        console.log('[external-capture] received', {
+          source: payload.source,
+          hasText: Boolean(payload.text),
+          loggedIn: Boolean(user?.id),
+          preview: payload.text ? `${payload.text.replace(/\n/g, ' / ').slice(0, 80)}${payload.text.length > 80 ? '...' : ''}` : '',
+        });
+      }
+
+      if (!payload.text) {
+        return false;
+      }
+
+      const saved = await setPendingQuickCapturePayload(payload, { source: payload.source });
+      if (__DEV__) {
+        console.log('[external-capture] pending capture routed', {
+          source: saved.source,
+          duplicateIgnored: Boolean(saved.duplicateIgnored),
+          loggedIn: Boolean(user?.id),
+        });
+        console.log('[external-capture] route to quick-capture requested', {
+          hasText: Boolean(saved.text),
+          source: saved.source,
+        });
+      }
+      router.replace({
+        pathname: '/quick-capture',
+        params: { text: saved.text, source: saved.source },
+      });
+      return true;
+    },
+    [router, user?.id],
+  );
+
+  const consumeAndroidShareIntent = useCallback(
+    async (source: string) => {
+      if (Platform.OS !== 'android') {
+        return false;
+      }
+
+      const module = NativeModules.DromeShareIntent;
+      if (!module?.consumeShareIntent) {
+        return false;
+      }
+
+      try {
+        const payload = await module.consumeShareIntent();
+        if (__DEV__) {
+          console.log('[external-capture] android share intent checked', {
+            source,
+            received: Boolean(payload?.text || payload?.title || payload?.subject || payload?.url),
+          });
+        }
+        if (!payload) {
+          return false;
+        }
+        return handleExternalCapturePayload(payload, 'android_share');
+      } catch (error) {
+        if (__DEV__) {
+          console.warn('[external-capture] android share consume skipped:', error instanceof Error ? error.message : error);
+        }
+        return false;
+      }
+    },
+    [handleExternalCapturePayload],
+  );
+
   useEffect(() => {
     let isMounted = true;
 
@@ -263,7 +340,15 @@ function RootNavigator() {
       void Linking.getInitialURL()
         .then((url) => {
           if (isMounted) {
-            return handleIncomingUrl(url, 'initial');
+            return handleIncomingUrl(url, 'initial').then((handled) => {
+              if (__DEV__) {
+                console.log('[external-capture] initial URL handled', {
+                  handled,
+                  skippedAndroidShareDuringInitialBoot: true,
+                });
+              }
+              return handled;
+            });
           }
           return false;
         })
@@ -277,12 +362,26 @@ function RootNavigator() {
     const subscription = Linking.addEventListener('url', ({ url }) => {
       void handleIncomingUrl(url, 'event');
     });
+    const shareSubscription = DeviceEventEmitter.addListener('DromeShareIntentReceived', (payload) => {
+      void handleExternalCapturePayload(payload, 'android_share');
+    });
 
     return () => {
       isMounted = false;
       subscription.remove();
+      shareSubscription.remove();
     };
-  }, [handleIncomingUrl]);
+  }, [handleExternalCapturePayload, handleIncomingUrl]);
+
+  useEffect(() => {
+    if (isLoading) {
+      return;
+    }
+    if (__DEV__) {
+      console.log('[external-capture] auth_ready share consume attempted');
+    }
+    void consumeAndroidShareIntent('auth_ready');
+  }, [consumeAndroidShareIntent, isLoading]);
 
   useEffect(() => {
     if (isLoading || !pendingWidgetAction.current) {

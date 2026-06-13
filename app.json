@@ -42,6 +42,7 @@
     "plugins": [
       "expo-router",
       "./plugins/withAndroidQuickCaptureWidget",
+      "./plugins/withAndroidShareCapture",
       "expo-localization",
       [
         "expo-splash-screen",

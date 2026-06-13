@@ -23,8 +23,9 @@ import {
 import { trackBehavioralEvent } from '@/utils/behavioralEvents';
 import {
   clearPendingQuickCaptureDraft,
-  getPendingQuickCaptureDraft,
-  setPendingQuickCaptureDraft,
+  getPendingQuickCapturePayload,
+  normalizeQuickCapturePayload,
+  setPendingQuickCapturePayload,
 } from '@/utils/quickCapture';
 import { enrichManualTaskInput } from '@/utils/taskInputEnrichment';
 import { getExecutionQueue } from '@/utils/taskManager';
@@ -49,16 +50,7 @@ const TYPE = {
   medium: Platform.select({ ios: 'System', android: 'sans-serif-medium', default: 'Arial' }),
 };
 
-function paramText(value) {
-  const raw = Array.isArray(value) ? value[0] : value;
-  try {
-    return decodeURIComponent(String(raw ?? '').replace(/\+/g, ' ')).replace(/\s+/g, ' ').trim();
-  } catch {
-    return String(raw ?? '').replace(/\s+/g, ' ').trim();
-  }
-}
-
-function buildQuickCaptureDraft(title, patch = {}) {
+function buildQuickCaptureDraft(title, patch = {}, captureSource = 'quick_capture') {
   const enriched = enrichManualTaskInput(title);
   return {
     title,
@@ -69,7 +61,7 @@ function buildQuickCaptureDraft(title, patch = {}) {
     preferred_time: enriched?.preferred_time ?? 'anytime',
     due_date: enriched?.due_date ?? null,
     due_time: enriched?.due_time ?? null,
-    source: 'quick_capture',
+    source: captureSource,
     status: 'active',
     is_actionable: true,
     non_actionable_reason: null,
@@ -90,7 +82,7 @@ async function findRecentQuickCaptureDuplicate(userId, title) {
   const now = Date.now();
   const queue = await getExecutionQueue(userId, { localOnly: true }).catch(() => []);
   return queue.find((item) => {
-    if (item?.source !== 'quick_capture') return false;
+    if (!['quick_capture', 'deep_link', 'android_share', 'ios_shortcut', 'share'].includes(item?.source)) return false;
     if (normalizeCaptureTitle(item.title) !== normalizedTitle) return false;
     const createdAt = new Date(item.created_at ?? item.updated_at ?? 0).getTime();
     return Number.isFinite(createdAt) && now - createdAt >= 0 && now - createdAt <= recentCutoffMs;
@@ -107,8 +99,19 @@ export default function QuickCaptureScreen() {
   const parkedLoggedOutDraft = useRef(false);
   const { isLoading, user } = useAuth();
 
-  const initialParamText = useMemo(() => paramText(params.text), [params.text]);
+  const routePayload = useMemo(
+    () =>
+      normalizeQuickCapturePayload({
+        text: params.text,
+        title: params.title,
+        url: params.url,
+        source: params.source,
+      }, { source: 'deep_link' }),
+    [params.source, params.text, params.title, params.url],
+  );
+  const initialParamText = routePayload.text;
   const [text, setText] = useState(initialParamText);
+  const [captureSource, setCaptureSource] = useState(routePayload.source);
   const [initialReady, setInitialReady] = useState(false);
   const [message, setMessage] = useState(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -121,13 +124,14 @@ export default function QuickCaptureScreen() {
     async function loadInitialText() {
       if (initialParamText && lastAppliedParamText.current !== initialParamText) {
         lastAppliedParamText.current = initialParamText;
-        await setPendingQuickCaptureDraft(initialParamText).catch((error) => {
+        await setPendingQuickCapturePayload(routePayload, { source: routePayload.source }).catch((error) => {
           if (__DEV__) {
             console.warn('[quick-capture] incoming draft park skipped:', error?.message ?? error);
           }
         });
         if (!cancelled) {
           setText(initialParamText);
+          setCaptureSource(routePayload.source);
           setInitialReady(true);
         }
         return;
@@ -140,9 +144,10 @@ export default function QuickCaptureScreen() {
         return;
       }
       loadedPendingDraft.current = true;
-      const pending = await getPendingQuickCaptureDraft().catch(() => '');
-      if (!cancelled && pending) {
-        setText(pending);
+      const pending = await getPendingQuickCapturePayload().catch(() => null);
+      if (!cancelled && pending?.text) {
+        setText(pending.text);
+        setCaptureSource(pending.source ?? 'quick_capture');
       }
       if (!cancelled) {
         setInitialReady(true);
@@ -153,7 +158,7 @@ export default function QuickCaptureScreen() {
     return () => {
       cancelled = true;
     };
-  }, [initialParamText]);
+  }, [initialParamText, routePayload]);
 
   useEffect(() => {
     if (isLoading || !initialReady || user?.id || parkedLoggedOutDraft.current) {
@@ -162,7 +167,7 @@ export default function QuickCaptureScreen() {
 
     parkedLoggedOutDraft.current = true;
     const draft = text.trim() || initialParamText;
-    void setPendingQuickCaptureDraft(draft)
+    void setPendingQuickCapturePayload({ text: draft, source: captureSource }, { source: captureSource })
       .catch((error) => {
         if (__DEV__) {
           console.warn('[quick-capture] draft park skipped:', error?.message ?? error);
@@ -171,7 +176,7 @@ export default function QuickCaptureScreen() {
       .finally(() => {
         router.replace('/(onboarding)');
       });
-  }, [initialParamText, initialReady, isLoading, router, text, user?.id]);
+  }, [captureSource, initialParamText, initialReady, isLoading, router, text, user?.id]);
 
   useEffect(() => {
     if (!isLoading && user?.id) {
@@ -181,7 +186,7 @@ export default function QuickCaptureScreen() {
 
   async function saveDraft(draft, actionability = null) {
     if (!user?.id) {
-      await setPendingQuickCaptureDraft(draft.title);
+      await setPendingQuickCapturePayload({ text: draft.title, source: draft.source }, { source: draft.source });
       router.replace('/(onboarding)');
       return;
     }
@@ -193,7 +198,7 @@ export default function QuickCaptureScreen() {
       const duplicate = await findRecentQuickCaptureDuplicate(user.id, draft.title);
       if (duplicate) {
         trackEvent('quick_capture_duplicate_reused', {
-          source: 'deep_link',
+          source: draft.source ?? captureSource,
           category: duplicate.category ?? draft.category ?? null,
         });
         await clearPendingQuickCaptureDraft();
@@ -202,10 +207,10 @@ export default function QuickCaptureScreen() {
         return;
       }
 
-      const created = await createTaskFromDraft(draft, { userId: user.id, source: 'quick_capture' });
+      const created = await createTaskFromDraft(draft, { userId: user.id, source: draft.source ?? captureSource });
       trackTaskCreated(user.id, created);
       trackEvent('quick_capture_saved', {
-        source: 'deep_link',
+        source: draft.source ?? captureSource,
         was_actionable: draft.is_actionable !== false,
         reason: actionability?.reason ?? null,
         category: draft.category ?? null,
@@ -215,7 +220,7 @@ export default function QuickCaptureScreen() {
         task_id: created?.id ?? null,
         task_category: created?.category ?? draft.category ?? null,
         difficulty_level: created?.difficulty ?? draft.difficulty ?? null,
-        source: 'quick_capture',
+        source: draft.source ?? captureSource,
         metadata: {
           is_actionable: draft.is_actionable !== false,
           has_estimated_minutes: Boolean(draft.estimated_minutes),
@@ -250,7 +255,7 @@ export default function QuickCaptureScreen() {
       return;
     }
 
-    await saveDraft(buildQuickCaptureDraft(title), actionability);
+    await saveDraft(buildQuickCaptureDraft(title, {}, captureSource), actionability);
   }
 
   async function handleSaveStep() {
@@ -266,7 +271,7 @@ export default function QuickCaptureScreen() {
         original_text: replacement.original_text,
         is_actionable: true,
         non_actionable_reason: pendingActionability?.reason ?? null,
-      }),
+      }, captureSource),
       pendingActionability,
     );
   }
@@ -279,7 +284,7 @@ export default function QuickCaptureScreen() {
         is_actionable: false,
         non_actionable_reason: pendingActionability?.reason ?? null,
         original_text: title.slice(0, 160),
-      }),
+      }, captureSource),
       pendingActionability,
     );
   }

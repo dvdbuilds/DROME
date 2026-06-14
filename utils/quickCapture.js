@@ -4,6 +4,7 @@ export const QUICK_CAPTURE_PENDING_DRAFT_KEY = 'quick_capture_pending_draft';
 export const QUICK_CAPTURE_PENDING_PAYLOAD_KEY = 'quick_capture_pending_payload_v1';
 
 const MAX_CAPTURE_TEXT_LENGTH = 500;
+const MAX_EXTERNAL_CAPTURE_TEXT_LENGTH = 2500;
 const DUPLICATE_CAPTURE_TTL_MS = 10000;
 const SOURCE_VALUES = new Set([
   'quick_capture',
@@ -27,7 +28,7 @@ function normalizeLine(value) {
   return String(value ?? '').replace(/[ \t\r\f\v]+/g, ' ').trim();
 }
 
-export function normalizeDraftText(text) {
+function normalizeDraftTextWithLimit(text, maxLength = MAX_CAPTURE_TEXT_LENGTH) {
   const lines = String(text ?? '')
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
@@ -42,7 +43,11 @@ export function normalizeDraftText(text) {
     }
   }
 
-  return uniqueLines.join('\n').trim().slice(0, MAX_CAPTURE_TEXT_LENGTH);
+  return uniqueLines.join('\n').trim().slice(0, maxLength);
+}
+
+export function normalizeDraftText(text) {
+  return normalizeDraftTextWithLimit(text, MAX_CAPTURE_TEXT_LENGTH);
 }
 
 function sanitizeSource(source, fallback = 'quick_capture') {
@@ -75,10 +80,10 @@ function allParamValues(params, key) {
   return params.getAll(key).map(safeDecode).filter(Boolean);
 }
 
-function combineTitleAndUrl(title, url, text) {
-  const titleText = normalizeDraftText(title);
-  const urlText = normalizeDraftText(url);
-  const bodyText = normalizeDraftText(text);
+function combineTitleAndUrl(title, url, text, maxLength = MAX_CAPTURE_TEXT_LENGTH) {
+  const titleText = normalizeDraftTextWithLimit(title, maxLength);
+  const urlText = normalizeDraftTextWithLimit(url, maxLength);
+  const bodyText = normalizeDraftTextWithLimit(text, maxLength);
   const lines = [];
 
   if (titleText) lines.push(titleText);
@@ -94,7 +99,7 @@ function combineTitleAndUrl(title, url, text) {
     }
   }
 
-  return normalizeDraftText(lines.join('\n'));
+  return normalizeDraftTextWithLimit(lines.join('\n'), maxLength);
 }
 
 function payloadHash(payload = {}) {
@@ -104,13 +109,9 @@ function payloadHash(payload = {}) {
   ].join('|');
 }
 
-function previewText(text) {
-  const normalized = normalizeDraftText(text).replace(/\n/g, ' / ');
-  return normalized.length > 80 ? `${normalized.slice(0, 80)}...` : normalized;
-}
-
 export function normalizeQuickCapturePayload(input = {}, options = {}) {
   const fallbackSource = options.source ?? 'quick_capture';
+  const maxLength = options.maxLength ?? MAX_CAPTURE_TEXT_LENGTH;
   const rawSource = firstValue(input.source ?? input.extraSource);
   const source = sanitizeSource(rawSource, fallbackSource);
   const titleValues = [
@@ -125,12 +126,12 @@ export function normalizeQuickCapturePayload(input = {}, options = {}) {
     ...allParamValues(input.searchParams, 'text'),
     safeDecode(firstValue(input.text)),
   ].filter(Boolean);
-  const title = normalizeDraftText(titleValues.join('\n'));
-  const url = normalizeDraftText(urlValues.join('\n'));
-  const text = normalizeDraftText(textValues.join('\n'));
+  const title = normalizeDraftTextWithLimit(titleValues.join('\n'), maxLength);
+  const url = normalizeDraftTextWithLimit(urlValues.join('\n'), maxLength);
+  const text = normalizeDraftTextWithLimit(textValues.join('\n'), maxLength);
   const combinedText = title || url
-    ? combineTitleAndUrl(title, url, text)
-    : normalizeDraftText(text);
+    ? combineTitleAndUrl(title, url, text, maxLength)
+    : normalizeDraftTextWithLimit(text, maxLength);
 
   const payload = {
     text: combinedText,
@@ -138,6 +139,16 @@ export function normalizeQuickCapturePayload(input = {}, options = {}) {
     url: url || null,
     source,
     receivedAt: input.receivedAt ?? new Date().toISOString(),
+    fileName: firstValue(input.fileName) || null,
+    mimeType: firstValue(input.mimeType) || null,
+    fileSize:
+      Number.isFinite(Number(firstValue(input.fileSize))) && Number(firstValue(input.fileSize)) >= 0
+        ? Number(firstValue(input.fileSize))
+        : null,
+    hasFile: Boolean(input.hasFile),
+    fileTextExtracted: input.fileTextExtracted === true,
+    fileUnsupportedReason: firstValue(input.fileUnsupportedReason) || null,
+    truncated: input.truncated === true,
   };
 
   if (__DEV__) {
@@ -146,7 +157,13 @@ export function normalizeQuickCapturePayload(input = {}, options = {}) {
       hasText: Boolean(payload.text),
       hasTitle: Boolean(payload.title),
       hasUrl: Boolean(payload.url),
-      preview: previewText(payload.text),
+      hasFile: payload.hasFile,
+      fileTextExtracted: payload.fileTextExtracted,
+      fileExtension: payload.fileName ? String(payload.fileName).split('.').pop()?.toLowerCase() ?? null : null,
+      mimeType: payload.mimeType,
+      fileSize: payload.fileSize,
+      truncated: payload.truncated,
+      textLength: payload.text.length,
     });
   }
 
@@ -162,6 +179,8 @@ function parseWithUrl(url) {
   return {
     route,
     path,
+    intakeRoute: parsed.searchParams.get('route') ?? null,
+    force: parsed.searchParams.get('force') ?? null,
     payload: normalizeQuickCapturePayload({
       searchParams: parsed.searchParams,
       source: parsed.searchParams.get('source') ?? null,
@@ -178,6 +197,8 @@ function parseManually(url) {
   return {
     route,
     path: routePart,
+    intakeRoute: params.get('route') ?? null,
+    force: params.get('force') ?? null,
     payload: normalizeQuickCapturePayload({
       searchParams: params,
       source: params.get('source') ?? null,
@@ -194,6 +215,8 @@ export function parseQuickCaptureDeepLink(url) {
       path: '',
       text: '',
       source: payload.source,
+      intakeRoute: null,
+      force: null,
       payload,
     };
   }
@@ -234,12 +257,12 @@ export async function setPendingQuickCapturePayload(payloadInput, options = {}) 
         existing.hash === nextHash &&
         Number.isFinite(existingAge) &&
         existingAge >= 0 &&
-        existingAge <= DUPLICATE_CAPTURE_TTL_MS
+            existingAge <= DUPLICATE_CAPTURE_TTL_MS
       ) {
         if (__DEV__) {
           console.log('[quick-capture] duplicate ignored', {
             source: payload.source,
-            preview: previewText(payload.text),
+            textLength: payload.text.length,
           });
         }
         return { ...existing.payload, duplicateIgnored: true };
@@ -268,7 +291,7 @@ export async function setPendingQuickCapturePayload(payloadInput, options = {}) 
   if (__DEV__) {
     console.log('[quick-capture] pending capture saved', {
       source: storedPayload.source,
-      preview: previewText(storedPayload.text),
+      textLength: storedPayload.text.length,
     });
   }
 
@@ -292,7 +315,7 @@ export async function getPendingQuickCapturePayload() {
       if (__DEV__ && payload.text) {
         console.log('[quick-capture] pending capture restored', {
           source: payload.source,
-          preview: previewText(payload.text),
+          textLength: payload.text.length,
         });
       }
       return payload;

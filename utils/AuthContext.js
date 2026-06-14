@@ -14,6 +14,7 @@ import {
 import { identifyUser, resetAnalytics } from './analytics';
 import { hasCompletedOnboarding } from './onboarding';
 import { getPendingQuickCaptureDraft } from './quickCapture';
+import { getPendingExternalIntake } from './intakeRouter';
 import { ensureUserActivityRow, shouldShowReentry } from './reentry';
 import { supabase } from './supabase';
 
@@ -48,6 +49,7 @@ function useProtectedRoute(user, isLoading) {
             shouldShowReentry(user.id),
             getPendingQuickCaptureDraft(),
           ]);
+          const pendingExternalIntake = await getPendingExternalIntake().catch(() => null);
 
           if (cancelled) {
             return;
@@ -60,7 +62,25 @@ function useProtectedRoute(user, isLoading) {
             return;
           }
 
-          if (pendingQuickCaptureDraft && !inQuickCapture) {
+          const shouldRouteExternalIntake = pendingExternalIntake && !pendingExternalIntake.handledAt;
+
+          if (shouldRouteExternalIntake && pendingExternalIntake.route === 'brain_dump' && segments[0] !== 'brain-dump') {
+            router.replace({
+              pathname: '/brain-dump',
+              params: {
+                text: pendingExternalIntake.payload?.text ?? '',
+                source: pendingExternalIntake.payload?.source ?? 'share',
+                external: '1',
+              },
+            });
+            return;
+          }
+
+          if (
+            ((shouldRouteExternalIntake && pendingExternalIntake.route === 'quick_capture') ||
+              (!pendingExternalIntake && pendingQuickCaptureDraft)) &&
+            !inQuickCapture
+          ) {
             router.replace('/quick-capture');
             return;
           }

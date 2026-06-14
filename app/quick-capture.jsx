@@ -27,6 +27,11 @@ import {
   normalizeQuickCapturePayload,
   setPendingQuickCapturePayload,
 } from '@/utils/quickCapture';
+import {
+  clearPendingExternalIntake,
+  markPendingExternalIntakeHandled,
+  setPendingExternalIntake,
+} from '@/utils/intakeRouter';
 import { enrichManualTaskInput } from '@/utils/taskInputEnrichment';
 import { getExecutionQueue } from '@/utils/taskManager';
 import { createTaskFromDraft } from '@/utils/taskStore';
@@ -134,6 +139,11 @@ export default function QuickCaptureScreen() {
           setCaptureSource(routePayload.source);
           setInitialReady(true);
         }
+        await markPendingExternalIntakeHandled().catch((error) => {
+          if (__DEV__) {
+            console.warn('[quick-capture] pending intake handled skipped:', error?.message ?? error);
+          }
+        });
         return;
       }
 
@@ -148,6 +158,11 @@ export default function QuickCaptureScreen() {
       if (!cancelled && pending?.text) {
         setText(pending.text);
         setCaptureSource(pending.source ?? 'quick_capture');
+        await markPendingExternalIntakeHandled().catch((error) => {
+          if (__DEV__) {
+            console.warn('[quick-capture] pending intake handled skipped:', error?.message ?? error);
+          }
+        });
       }
       if (!cancelled) {
         setInitialReady(true);
@@ -201,10 +216,11 @@ export default function QuickCaptureScreen() {
           source: draft.source ?? captureSource,
           category: duplicate.category ?? draft.category ?? null,
         });
-        await clearPendingQuickCaptureDraft();
-        setMessage('Saved. Back to your next move.');
-        setTimeout(() => router.replace('/(app)'), 450);
-        return;
+      await clearPendingQuickCaptureDraft();
+      await clearPendingExternalIntake().catch(() => {});
+      setMessage('Saved. Back to your next move.');
+      setTimeout(() => router.replace('/(app)'), 450);
+      return;
       }
 
       const created = await createTaskFromDraft(draft, { userId: user.id, source: draft.source ?? captureSource });
@@ -227,6 +243,7 @@ export default function QuickCaptureScreen() {
         },
       });
       await clearPendingQuickCaptureDraft();
+      await clearPendingExternalIntake().catch(() => {});
       setMessage('Saved. Back to your next move.');
       setTimeout(() => router.replace('/(app)'), 450);
     } catch (error) {
@@ -291,7 +308,37 @@ export default function QuickCaptureScreen() {
 
   async function handleCancel() {
     await clearPendingQuickCaptureDraft().catch(() => {});
+    await clearPendingExternalIntake().catch(() => {});
     router.replace('/(app)');
+  }
+
+  async function sendToBrainDump() {
+    const currentText = text.trim();
+    if (!currentText) {
+      setMessage('Add something first.');
+      return;
+    }
+
+    await setPendingExternalIntake(
+      { text: currentText, source: captureSource },
+      { route: 'brain_dump', confidence: 1, reasons: ['user_override'], score: 99 },
+    ).catch((error) => {
+      if (__DEV__) {
+        console.warn('[quick-capture] brain dump handoff skipped:', error?.message ?? error);
+      }
+    });
+    await clearPendingQuickCaptureDraft().catch(() => {});
+    if (__DEV__) {
+      console.log('[external-intake] user override used', {
+        from: 'quick_capture',
+        to: 'brain_dump',
+        source: captureSource,
+      });
+    }
+    router.replace({
+      pathname: '/brain-dump',
+      params: { text: currentText, source: captureSource, external: '1' },
+    });
   }
 
   const showClarifier = Boolean(pendingActionability);
@@ -381,9 +428,14 @@ export default function QuickCaptureScreen() {
             </Pressable>
           </View>
         ) : (
-          <Pressable disabled={isSaving} onPress={handleSaveAction} style={styles.primaryButton}>
-            {isSaving ? <ActivityIndicator color="#07111E" /> : <Text style={styles.primaryText}>Save action</Text>}
-          </Pressable>
+          <>
+            <Pressable disabled={isSaving} onPress={handleSaveAction} style={styles.primaryButton}>
+              {isSaving ? <ActivityIndicator color="#07111E" /> : <Text style={styles.primaryText}>Save action</Text>}
+            </Pressable>
+            <Pressable disabled={isSaving || !text.trim()} onPress={sendToBrainDump} style={styles.secondaryCaptureButton}>
+              <Text style={styles.secondaryText}>Break into actions</Text>
+            </Pressable>
+          </>
         )}
 
         {message ? (
@@ -564,6 +616,17 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     flex: 1,
     justifyContent: 'center',
+    minHeight: 46,
+    paddingHorizontal: 12,
+  },
+  secondaryCaptureButton: {
+    alignItems: 'center',
+    backgroundColor: UI.panelSoft,
+    borderColor: UI.border,
+    borderRadius: 16,
+    borderWidth: 1,
+    justifyContent: 'center',
+    marginTop: 10,
     minHeight: 46,
     paddingHorizontal: 12,
   },

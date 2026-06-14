@@ -1,7 +1,7 @@
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import NetInfo from '@react-native-community/netinfo';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -65,6 +65,16 @@ import { isPremium } from '@/utils/subscription';
 import { getActiveQueue } from '@/utils/taskManager';
 import { createTaskFromDraft } from '@/utils/taskStore';
 import { trackWorkActivity } from '@/utils/workPeriods';
+import {
+  clearPendingExternalIntake,
+  getPendingExternalIntake,
+  markPendingExternalIntakeHandled,
+  setPendingExternalIntake,
+} from '@/utils/intakeRouter';
+import {
+  normalizeQuickCapturePayload,
+  setPendingQuickCapturePayload,
+} from '@/utils/quickCapture';
 
 const UI = {
   bg: '#030508',
@@ -616,12 +626,24 @@ function pickerKindErrorMessage(kind, error) {
 
 export default function BrainDumpScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams();
   const insets = useSafeAreaInsets();
   const inputRef = useRef(null);
   const pickerInProgressRef = useRef(false);
   const analyzingAttachmentRef = useRef(false);
   const savingRef = useRef(false);
   const { user } = useAuth();
+  const routePayload = useMemo(
+    () =>
+      normalizeQuickCapturePayload({
+        text: params.text,
+        source: params.source,
+      }, { source: 'share', maxLength: MAX_DUMP_LENGTH }),
+    [params.source, params.text],
+  );
+  const externalRouteText = routePayload.text;
+  const externalRouteSource = routePayload.source;
+  const externalUnsupportedFile = params.unsupportedFile === '1';
 
   const [dumpText, setDumpText] = useState('');
   const [drafts, setDrafts] = useState([]);
@@ -665,6 +687,71 @@ export default function BrainDumpScreen() {
   useEffect(() => {
     trackFeatureOpened('brain_dump');
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function restoreExternalIntake() {
+      const pending = await getPendingExternalIntake().catch(() => null);
+      const payload = externalRouteText
+        ? { text: externalRouteText, source: externalRouteSource }
+        : pending?.route === 'brain_dump'
+          ? pending.payload
+          : null;
+
+      if (!payload || cancelled) {
+        return;
+      }
+
+      const unsupportedFile = payload.hasFile && payload.fileTextExtracted !== true && !payload.text;
+      if (unsupportedFile || externalUnsupportedFile) {
+        setDumpText('');
+        setDraftSource(payload.source ?? 'android_share');
+        setMode('input');
+        setMessage("DROME can't read this file type yet. Try sharing text, .txt, .md, or .csv for now.");
+        await markPendingExternalIntakeHandled().catch((error) => {
+          if (__DEV__) {
+            console.warn('[brain-dump] pending intake handled skipped:', error?.message ?? error);
+          }
+        });
+        if (__DEV__) {
+          console.log('[external-intake] unsupported file intake restored', {
+            source: payload.source ?? 'share',
+            fileExtension: payload.fileName ? String(payload.fileName).split('.').pop()?.toLowerCase() ?? null : null,
+            mimeType: payload.mimeType ?? null,
+            fileSize: payload.fileSize ?? null,
+          });
+        }
+        return;
+      }
+
+      if (!payload.text) {
+        return;
+      }
+
+      setDumpText(payload.text.slice(0, MAX_DUMP_LENGTH));
+      setDraftSource(payload.source ?? 'brain_dump');
+      setMode('input');
+      setMessage('Ready when you are. Review before saving anything.');
+      await markPendingExternalIntakeHandled().catch((error) => {
+        if (__DEV__) {
+          console.warn('[brain-dump] pending intake handled skipped:', error?.message ?? error);
+        }
+      });
+      if (__DEV__) {
+        console.log('[external-intake] pending intake restored', {
+          route: 'brain_dump',
+          source: payload.source ?? 'share',
+          textLength: payload.text.length,
+        });
+      }
+    }
+
+    void restoreExternalIntake();
+    return () => {
+      cancelled = true;
+    };
+  }, [externalRouteSource, externalRouteText, externalUnsupportedFile]);
 
   const stylesThemed = useMemo(
     () =>
@@ -1274,6 +1361,36 @@ export default function BrainDumpScreen() {
     setAttachmentEmptyState(false);
   }
 
+  async function sendToQuickCapture() {
+    const text = dumpText.trim();
+    if (!text) {
+      setMessage('Add something first.');
+      return;
+    }
+
+    const payload = { text, source: draftSource || externalRouteSource || 'share' };
+    await setPendingQuickCapturePayload(payload, { source: payload.source }).catch((error) => {
+      if (__DEV__) {
+        console.warn('[brain-dump] quick capture handoff skipped:', error?.message ?? error);
+      }
+    });
+    await setPendingExternalIntake(
+      payload,
+      { route: 'quick_capture', confidence: 1, reasons: ['user_override'], score: -99 },
+    ).catch(() => {});
+    if (__DEV__) {
+      console.log('[external-intake] user override used', {
+        from: 'brain_dump',
+        to: 'quick_capture',
+        source: payload.source,
+      });
+    }
+    router.replace({
+      pathname: '/quick-capture',
+      params: { text, source: payload.source },
+    });
+  }
+
   async function annotateExistingDrafts(taskItems = [], rhythmItems = []) {
     if (!user?.id) {
       return { tasks: taskItems, rhythms: rhythmItems, hadDuplicates: false };
@@ -1451,7 +1568,7 @@ export default function BrainDumpScreen() {
       });
       setDrafts(reviewed.tasks);
       setRhythmDrafts(reviewed.rhythms);
-      setDraftSource('brain_dump');
+      setDraftSource((current) => (current === 'attachment_dump' ? 'brain_dump' : current || 'brain_dump'));
       setAttachmentDraftSource(null);
       setRouteUsedAi(routed.used_ai);
       setRouteUsedVoice(options.usedVoice === true);
@@ -1912,7 +2029,7 @@ export default function BrainDumpScreen() {
           try {
             const saved = await createRhythmFromDraft(payload, {
               userId: user.id,
-              source: draftSource === 'attachment_dump' ? 'attachment_dump' : 'brain_dump',
+              source: draftSource === 'attachment_dump' ? 'attachment_dump' : draftSource,
             });
             savedRhythmDraftIds.add(draft.id);
             rhythmResults.push({ status: 'fulfilled', value: saved });
@@ -1981,6 +2098,7 @@ export default function BrainDumpScreen() {
           used_voice: Boolean(routeUsedVoice),
         },
       });
+      await clearPendingExternalIntake().catch(() => {});
       if (network.isConnected) {
         router.replace('/(app)');
       } else {
@@ -2115,11 +2233,20 @@ export default function BrainDumpScreen() {
               setAttachmentEmptyState(false);
               setMode('input');
               setMessage(null);
+              void clearPendingExternalIntake().catch(() => {});
               inputRef.current?.focus();
             }}
             disabled={isProcessing || isSaving}>
             <Text style={stylesThemed.secondaryText}>Clear</Text>
           </Pressable>
+          {mode === 'input' && dumpText.trim() ? (
+            <Pressable
+              style={stylesThemed.secondaryButton}
+              onPress={sendToQuickCapture}
+              disabled={isProcessing || isSaving}>
+              <Text style={stylesThemed.secondaryText}>Use Quick Capture</Text>
+            </Pressable>
+          ) : null}
           {mode === 'review' ? (
             <Pressable
               style={stylesThemed.secondaryButton}

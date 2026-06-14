@@ -21,8 +21,12 @@ function getShareIntentModuleJava(packageName) {
   return `package ${packageName};
 
 import android.app.Activity;
+import android.content.ContentResolver;
+import android.database.Cursor;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
+import android.provider.OpenableColumns;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -36,8 +40,14 @@ import com.facebook.react.bridge.ReactMethod;
 import com.facebook.react.bridge.WritableMap;
 import com.facebook.react.modules.core.DeviceEventManagerModule;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+
 public class DromeShareIntentModule extends ReactContextBaseJavaModule implements ActivityEventListener {
   private static final String EVENT_NAME = "DromeShareIntentReceived";
+  private static final int MAX_FILE_TEXT_BYTES = 128 * 1024;
   private Intent pendingShareIntent = null;
   private String lastConsumedSignature = null;
 
@@ -108,7 +118,9 @@ public class DromeShareIntentModule extends ReactContextBaseJavaModule implement
     }
 
     String type = intent.getType();
-    if (type == null || !type.startsWith("text/")) {
+    Uri streamUri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+    boolean hasStream = streamUri != null;
+    if (!hasStream && (type == null || !type.startsWith("text/"))) {
       return null;
     }
 
@@ -116,14 +128,169 @@ public class DromeShareIntentModule extends ReactContextBaseJavaModule implement
     CharSequence subjectExtra = intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT);
     CharSequence titleExtra = intent.getCharSequenceExtra(Intent.EXTRA_TITLE);
     String dataString = intent.getDataString();
+    FileShareData fileData = hasStream ? readSharedFile(streamUri, type) : null;
+    String combinedText = combineSharedText(
+      titleExtra != null ? titleExtra.toString() : null,
+      textExtra != null ? textExtra.toString() : null,
+      fileData != null ? fileData.text : null
+    );
 
     WritableMap payload = Arguments.createMap();
     payload.putString("source", "android_share");
-    payload.putString("text", textExtra != null ? textExtra.toString() : null);
-    payload.putString("subject", subjectExtra != null ? subjectExtra.toString() : null);
-    payload.putString("title", titleExtra != null ? titleExtra.toString() : null);
-    payload.putString("url", dataString);
+    putNullableString(payload, "text", combinedText);
+    putNullableString(payload, "subject", subjectExtra != null ? subjectExtra.toString() : null);
+    putNullableString(payload, "title", titleExtra != null ? titleExtra.toString() : null);
+    putNullableString(payload, "url", dataString);
+    payload.putBoolean("hasFile", hasStream);
+    payload.putBoolean("fileTextExtracted", fileData != null && fileData.textExtracted);
+    putNullableString(payload, "fileUnsupportedReason", fileData != null ? fileData.unsupportedReason : null);
+    putNullableString(payload, "fileName", fileData != null ? fileData.fileName : null);
+    putNullableString(payload, "mimeType", fileData != null ? fileData.mimeType : type);
+    if (fileData != null && fileData.fileSize != null) {
+      payload.putDouble("fileSize", fileData.fileSize.doubleValue());
+    } else {
+      payload.putNull("fileSize");
+    }
+    payload.putBoolean("truncated", fileData != null && fileData.truncated);
     return payload;
+  }
+
+  private void putNullableString(WritableMap payload, String key, String value) {
+    if (value == null) {
+      payload.putNull(key);
+    } else {
+      payload.putString(key, value);
+    }
+  }
+
+  private FileShareData readSharedFile(Uri uri, String intentType) {
+    FileShareData data = new FileShareData();
+    data.mimeType = intentType;
+    try {
+      ContentResolver resolver = getReactApplicationContext().getContentResolver();
+      data.mimeType = resolver.getType(uri);
+      if (data.mimeType == null) {
+        data.mimeType = intentType;
+      }
+      populateFileMetadata(resolver, uri, data);
+      String extension = fileExtension(data.fileName);
+      if (!isSupportedTextFile(data.mimeType, extension)) {
+        data.unsupportedReason = "unsupported_file_type";
+        return data;
+      }
+
+      InputStream stream = resolver.openInputStream(uri);
+      if (stream == null) {
+        data.unsupportedReason = "file_unreadable";
+        return data;
+      }
+
+      try {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        byte[] buffer = new byte[4096];
+        int total = 0;
+        int read;
+        while ((read = stream.read(buffer)) != -1) {
+          int remaining = MAX_FILE_TEXT_BYTES - total;
+          if (remaining <= 0) {
+            data.truncated = true;
+            break;
+          }
+          int toWrite = Math.min(read, remaining);
+          output.write(buffer, 0, toWrite);
+          total += toWrite;
+          if (read > remaining) {
+            data.truncated = true;
+            break;
+          }
+        }
+        data.text = new String(output.toByteArray(), StandardCharsets.UTF_8).trim();
+        data.textExtracted = data.text.length() > 0;
+        if (!data.textExtracted) {
+          data.unsupportedReason = "file_empty";
+        }
+      } finally {
+        stream.close();
+      }
+    } catch (Exception error) {
+      data.unsupportedReason = "file_read_failed";
+    }
+    return data;
+  }
+
+  private void populateFileMetadata(ContentResolver resolver, Uri uri, FileShareData data) {
+    Cursor cursor = null;
+    try {
+      cursor = resolver.query(uri, null, null, null, null);
+      if (cursor != null && cursor.moveToFirst()) {
+        int nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+        if (nameIndex >= 0) {
+          data.fileName = cursor.getString(nameIndex);
+        }
+        int sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE);
+        if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+          data.fileSize = cursor.getLong(sizeIndex);
+        }
+      }
+    } catch (Exception ignored) {
+      // Metadata is optional; file extraction can continue without it.
+    } finally {
+      if (cursor != null) {
+        cursor.close();
+      }
+    }
+  }
+
+  private String combineSharedText(String title, String text, String fileText) {
+    StringBuilder builder = new StringBuilder();
+    appendUniqueLine(builder, title);
+    appendUniqueLine(builder, text);
+    appendUniqueLine(builder, fileText);
+    String result = builder.toString().trim();
+    return result.length() > 0 ? result : null;
+  }
+
+  private void appendUniqueLine(StringBuilder builder, String value) {
+    if (value == null) {
+      return;
+    }
+    String normalized = value.trim();
+    if (normalized.length() == 0) {
+      return;
+    }
+    String existing = builder.toString().toLowerCase(Locale.US);
+    if (existing.contains(normalized.toLowerCase(Locale.US))) {
+      return;
+    }
+    if (builder.length() > 0) {
+      builder.append("\\n");
+    }
+    builder.append(normalized);
+  }
+
+  private boolean isSupportedTextFile(String mimeType, String extension) {
+    String safeMime = mimeType != null ? mimeType.toLowerCase(Locale.US) : "";
+    String safeExtension = extension != null ? extension.toLowerCase(Locale.US) : "";
+    if (safeMime.startsWith("text/")) return true;
+    if ("application/json".equals(safeMime)) return true;
+    if ("application/xml".equals(safeMime)) return true;
+    if ("text/markdown".equals(safeMime)) return true;
+    if ("text/csv".equals(safeMime)) return true;
+    return ".txt".equals(safeExtension)
+      || ".md".equals(safeExtension)
+      || ".markdown".equals(safeExtension)
+      || ".csv".equals(safeExtension)
+      || ".json".equals(safeExtension)
+      || ".xml".equals(safeExtension)
+      || ".log".equals(safeExtension)
+      || ".rtf".equals(safeExtension);
+  }
+
+  private String fileExtension(String fileName) {
+    if (fileName == null) return "";
+    int index = fileName.lastIndexOf(".");
+    if (index < 0) return "";
+    return fileName.substring(index).toLowerCase(Locale.US);
   }
 
   private String shareSignature(Intent intent) {
@@ -135,6 +302,7 @@ public class DromeShareIntentModule extends ReactContextBaseJavaModule implement
     CharSequence subjectExtra = intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT);
     CharSequence titleExtra = intent.getCharSequenceExtra(Intent.EXTRA_TITLE);
     String dataString = intent.getDataString();
+    Uri streamUri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
 
     return String.valueOf(textExtra)
       + "|"
@@ -142,7 +310,19 @@ public class DromeShareIntentModule extends ReactContextBaseJavaModule implement
       + "|"
       + String.valueOf(titleExtra)
       + "|"
-      + String.valueOf(dataString);
+      + String.valueOf(dataString)
+      + "|"
+      + String.valueOf(streamUri);
+  }
+
+  private static class FileShareData {
+    String text = null;
+    String fileName = null;
+    String mimeType = null;
+    Long fileSize = null;
+    boolean textExtracted = false;
+    boolean truncated = false;
+    String unsupportedReason = null;
   }
 }
 `;
@@ -176,23 +356,37 @@ public class DromeShareIntentPackage implements ReactPackage {
 `;
 }
 
-function ensureTextShareIntentFilter(manifest) {
+const SHARE_MIME_TYPES = [
+  'text/plain',
+  'text/*',
+  'text/markdown',
+  'text/csv',
+  'application/json',
+  'application/xml',
+];
+
+function ensureShareIntentFilters(manifest) {
   const mainActivity = AndroidConfig.Manifest.getMainActivityOrThrow(manifest);
   mainActivity['intent-filter'] = mainActivity['intent-filter'] ?? [];
-  const exists = mainActivity['intent-filter'].some((filter) => {
-    const actions = filter.action ?? [];
-    const data = filter.data ?? [];
-    return actions.some((action) => action.$?.['android:name'] === 'android.intent.action.SEND') &&
-      data.some((entry) => entry.$?.['android:mimeType'] === 'text/plain');
-  });
 
-  if (!exists) {
+  SHARE_MIME_TYPES.forEach((mimeType) => {
+    const exists = mainActivity['intent-filter'].some((filter) => {
+      const actions = filter.action ?? [];
+      const data = filter.data ?? [];
+      return actions.some((action) => action.$?.['android:name'] === 'android.intent.action.SEND') &&
+        data.some((entry) => entry.$?.['android:mimeType'] === mimeType);
+    });
+
+    if (exists) {
+      return;
+    }
+
     mainActivity['intent-filter'].push({
       action: [{ $: { 'android:name': 'android.intent.action.SEND' } }],
       category: [{ $: { 'android:name': 'android.intent.category.DEFAULT' } }],
-      data: [{ $: { 'android:mimeType': 'text/plain' } }],
+      data: [{ $: { 'android:mimeType': mimeType } }],
     });
-  }
+  });
 
   return manifest;
 }
@@ -224,7 +418,7 @@ function addShareIntentPackage(contents, language) {
 
 const withAndroidShareCapture = (config) => {
   config = withAndroidManifest(config, (manifestConfig) => {
-    manifestConfig.modResults = ensureTextShareIntentFilter(manifestConfig.modResults);
+    manifestConfig.modResults = ensureShareIntentFilters(manifestConfig.modResults);
     return manifestConfig;
   });
 

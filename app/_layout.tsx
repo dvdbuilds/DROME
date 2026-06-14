@@ -21,6 +21,10 @@ import {
   parseQuickCaptureDeepLink,
   setPendingQuickCapturePayload,
 } from '@/utils/quickCapture';
+import {
+  classifyExternalCapturePayload,
+  setPendingExternalIntake,
+} from '@/utils/intakeRouter';
 import { initRevenueCat } from '@/utils/subscription';
 import { initSyncListeners, restoreCloudData } from '@/utils/sync';
 import { completeTask } from '@/utils/taskManager';
@@ -200,7 +204,7 @@ function RootNavigator() {
         console.log('[deep-link]', {
           source,
           hasUrl: Boolean(url),
-          rawUrl: url,
+          urlLength: url?.length ?? 0,
           parsedRoute: parsedWidget.route,
           isWidgetAction: parsedWidget.isWidgetAction,
           isFlowState: parsedWidget.isFlowState,
@@ -210,6 +214,16 @@ function RootNavigator() {
 
       const quickCapture = parseQuickCaptureDeepLink(url);
       if (quickCapture.isQuickCapture) {
+        const forcedRoute =
+          quickCapture.force === 'quick_capture' || quickCapture.intakeRoute === 'quick_capture'
+            ? 'quick_capture'
+            : quickCapture.intakeRoute === 'brain_dump'
+              ? 'brain_dump'
+              : null;
+        const classification = forcedRoute
+          ? { route: forcedRoute, confidence: 1, score: forcedRoute === 'brain_dump' ? 99 : -99, reasons: ['explicit_route'] }
+          : classifyExternalCapturePayload(quickCapture.payload);
+        const targetRoute = classification.route;
         if (__DEV__) {
           console.log('[quick-capture-link]', {
             source,
@@ -218,23 +232,42 @@ function RootNavigator() {
             path: quickCapture.path,
             hasText: Boolean(quickCapture.text),
             captureSource: quickCapture.source,
+            classifierRoute: targetRoute,
+            classifierScore: classification.score,
+            classifierReasons: classification.reasons,
           });
         }
 
         if (quickCapture.text) {
-          await setPendingQuickCapturePayload(quickCapture.payload, { source: quickCapture.source }).catch((error) => {
+          await setPendingExternalIntake(quickCapture.payload, classification).catch((error) => {
             if (__DEV__) {
-              console.warn('[quick-capture-link] draft park skipped:', error?.message ?? error);
+              console.warn('[quick-capture-link] intake park skipped:', error?.message ?? error);
             }
           });
+          if (targetRoute === 'quick_capture') {
+            await setPendingQuickCapturePayload(quickCapture.payload, { source: quickCapture.source }).catch((error) => {
+              if (__DEV__) {
+                console.warn('[quick-capture-link] draft park skipped:', error?.message ?? error);
+              }
+            });
+          }
         }
 
-        router.replace({
-          pathname: '/quick-capture',
-          params: quickCapture.text
-            ? { text: quickCapture.text, source: quickCapture.source }
-            : { source: quickCapture.source },
-        });
+        if (targetRoute === 'brain_dump') {
+          router.replace({
+            pathname: '/brain-dump',
+            params: quickCapture.text
+              ? { text: quickCapture.text, source: quickCapture.source, external: '1' }
+              : { source: quickCapture.source, external: '1' },
+          });
+        } else {
+          router.replace({
+            pathname: '/quick-capture',
+            params: quickCapture.text
+              ? { text: quickCapture.text, source: quickCapture.source }
+              : { source: quickCapture.source },
+          });
+        }
         return true;
       }
 
@@ -264,18 +297,53 @@ function RootNavigator() {
 
   const handleExternalCapturePayload = useCallback(
     async (payloadInput: Record<string, unknown> | null, source: string) => {
-      const payload = normalizeQuickCapturePayload(payloadInput ?? {}, { source });
+      const payload = normalizeQuickCapturePayload(payloadInput ?? {}, { source, maxLength: 2500 });
       if (__DEV__) {
         console.log('[external-capture] received', {
           source: payload.source,
           hasText: Boolean(payload.text),
           loggedIn: Boolean(user?.id),
-          preview: payload.text ? `${payload.text.replace(/\n/g, ' / ').slice(0, 80)}${payload.text.length > 80 ? '...' : ''}` : '',
+          textLength: payload.text?.length ?? 0,
+          lineCount: payload.text?.split(/\n+/).filter((line) => line.trim()).length ?? 0,
+          hadUrl: Boolean(payload.url),
+          hasFile: payload.hasFile,
+          fileTextExtracted: payload.fileTextExtracted,
+          fileExtension: payload.fileName ? String(payload.fileName).split('.').pop()?.toLowerCase() ?? null : null,
+          mimeType: payload.mimeType,
+          fileSize: payload.fileSize,
+          truncated: payload.truncated,
         });
       }
 
-      if (!payload.text) {
+      if (!payload.text && !payload.hasFile) {
         return false;
+      }
+
+      const classification = classifyExternalCapturePayload(payload);
+      const savedIntake = await setPendingExternalIntake(payload, classification);
+      if (__DEV__) {
+        console.log('[external-capture] classifier result', {
+          route: classification.route,
+          score: classification.score,
+          reasons: classification.reasons,
+          source: payload.source,
+        });
+      }
+
+      if (classification.route === 'brain_dump') {
+        if (__DEV__) {
+          console.log('[external-capture] route to brain-dump requested', {
+            hasText: Boolean(savedIntake.payload.text),
+            source: savedIntake.payload.source,
+          });
+        }
+        router.replace({
+          pathname: '/brain-dump',
+          params: savedIntake.payload.text
+            ? { text: savedIntake.payload.text, source: savedIntake.payload.source, external: '1' }
+            : { source: savedIntake.payload.source, external: '1', unsupportedFile: savedIntake.payload.hasFile ? '1' : '0' },
+        });
+        return true;
       }
 
       const saved = await setPendingQuickCapturePayload(payload, { source: payload.source });

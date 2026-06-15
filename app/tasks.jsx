@@ -2,7 +2,7 @@ import { Feather } from '@expo/vector-icons';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { useFocusEffect } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -35,9 +35,11 @@ import {
 import {
   completeTask as completeTaskLocalFirst,
   deleteTask as deleteTaskLocalFirst,
-  getActiveQueue,
+  getTaskReviewItems,
   updateTask as updateTaskLocalFirst,
 } from '@/utils/taskManager';
+import { getRhythms } from '@/utils/rhythmManager';
+import { getDueRhythmExecutionItems } from '@/utils/rhythmDue';
 import { trackWorkActivity } from '@/utils/workPeriods';
 import { stableItemKey } from '@/utils/dedupe';
 import { refreshWidgetSnapshotForUser } from '@/utils/widgetSnapshot';
@@ -92,6 +94,40 @@ function dateOptionForTask(task) {
   return 'custom';
 }
 
+function currentTimeBucket() {
+  const hour = new Date().getHours();
+  if (hour < 12) return 'morning';
+  if (hour < 17) return 'afternoon';
+  if (hour < 21) return 'evening';
+  return 'night';
+}
+
+function isFutureDateValue(value) {
+  const formatted = formatDateInput(value);
+  if (!formatted) return false;
+  return formatted > getTodayDateString();
+}
+
+function isUpcomingTask(task = {}) {
+  const preferred = String(task.preferred_time ?? 'anytime').toLowerCase();
+  return (
+    isFutureDateValue(task.due_date) ||
+    (preferred && preferred !== 'anytime' && preferred !== currentTimeBucket())
+  );
+}
+
+function groupTasksForReview(items = []) {
+  const groups = { ready: [], upcoming: [] };
+  items.forEach((task) => {
+    if (isUpcomingTask(task)) {
+      groups.upcoming.push(task);
+    } else {
+      groups.ready.push(task);
+    }
+  });
+  return groups;
+}
+
 export default function TasksScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -99,7 +135,9 @@ export default function TasksScreen() {
   const { user } = useAuth();
 
   const [tasks, setTasks] = useState([]);
+  const [dueRhythms, setDueRhythms] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [message, setMessage] = useState(null);
   const [datePickerTaskId, setDatePickerTaskId] = useState(null);
   const [timePickerTaskId, setTimePickerTaskId] = useState(null);
@@ -107,11 +145,17 @@ export default function TasksScreen() {
   const [timeDraft, setTimeDraft] = useState('');
   const [pickerError, setPickerError] = useState(null);
   const [expandedTaskId, setExpandedTaskId] = useState(null);
+  const loadRequestRef = useRef(0);
 
   const fetchTasks = useCallback(async () => {
+    const requestId = loadRequestRef.current + 1;
+    loadRequestRef.current = requestId;
+
     if (!user?.id) {
       setTasks([]);
+      setDueRhythms([]);
       setIsLoading(false);
+      setHasLoaded(true);
       return;
     }
 
@@ -119,11 +163,32 @@ export default function TasksScreen() {
     setMessage(null);
 
     try {
-      const data = await getActiveQueue(user.id, { includeFutureRhythms: true });
+      const [data, rhythms] = await Promise.all([
+        getTaskReviewItems(user.id),
+        getRhythms(user.id).catch(() => []),
+      ]);
+      if (loadRequestRef.current !== requestId) {
+        return;
+      }
+      const dueRhythmItems = getDueRhythmExecutionItems(rhythms);
       setTasks(data ?? []);
+      setDueRhythms(dueRhythmItems ?? []);
+      setHasLoaded(true);
+      if (__DEV__) {
+        console.log('[tasks-review] screen summary', {
+          readyCount: groupTasksForReview(data ?? []).ready.length,
+          upcomingCount: groupTasksForReview(data ?? []).upcoming.length,
+          dueRhythmCount: dueRhythmItems?.length ?? 0,
+          source: 'review_loader',
+        });
+      }
       setIsLoading(false);
     } catch (error) {
+      if (loadRequestRef.current !== requestId) {
+        return;
+      }
       setIsLoading(false);
+      setHasLoaded(true);
       if (__DEV__) {
         console.warn('[tasks] fetch failed:', error.message ?? error);
       }
@@ -186,6 +251,24 @@ export default function TasksScreen() {
 
   const datePickerTask = tasks.find((task) => task.id === datePickerTaskId) ?? null;
   const timePickerTask = tasks.find((task) => task.id === timePickerTaskId) ?? null;
+  const groupedTasks = useMemo(() => groupTasksForReview(tasks), [tasks]);
+  const visibleItemCount = tasks.length + dueRhythms.length;
+  const reviewRows = useMemo(() => {
+    const rows = [];
+    if (groupedTasks.ready.length > 0) {
+      rows.push({ kind: 'section', id: 'ready', title: 'Ready' });
+      groupedTasks.ready.forEach((task) => rows.push({ kind: 'task', id: task.id, task }));
+    }
+    if (dueRhythms.length > 0) {
+      rows.push({ kind: 'section', id: 'due-rhythms', title: 'Due rhythms' });
+      dueRhythms.forEach((rhythm) => rows.push({ kind: 'rhythm', id: rhythm.id, rhythm }));
+    }
+    if (groupedTasks.upcoming.length > 0) {
+      rows.push({ kind: 'section', id: 'upcoming', title: 'Upcoming' });
+      groupedTasks.upcoming.forEach((task) => rows.push({ kind: 'task', id: task.id, task }));
+    }
+    return rows;
+  }, [dueRhythms, groupedTasks]);
 
   function openTaskDatePicker(task) {
     setDateDraft(formatDateInput(task?.due_date) || getTodayDateString());
@@ -201,7 +284,7 @@ export default function TasksScreen() {
 
   function taskSummary(task) {
     return [
-      task.status ?? 'active',
+      task.status === 'active' || !task.status ? 'Ready' : task.status,
       task.category,
       task.importance === 'critical' ? 'high' : task.importance === 'a_lot' ? 'medium' : 'low',
       task.estimated_minutes ? `${task.estimated_minutes} min` : null,
@@ -238,15 +321,13 @@ export default function TasksScreen() {
           paddingBottom: Math.max(insets.bottom, 16) + 180,
         },
         header: {
-          height: 52,
+          minHeight: 58,
           flexDirection: 'row',
           alignItems: 'center',
-          justifyContent: 'center',
-          marginBottom: 12,
+          justifyContent: 'space-between',
+          marginBottom: 18,
         },
         back: {
-          position: 'absolute',
-          left: 0,
           width: 34,
           height: 34,
           borderRadius: 17,
@@ -256,25 +337,94 @@ export default function TasksScreen() {
           borderWidth: 1,
           borderColor: UI.border,
         },
+        headerText: {
+          flex: 1,
+          paddingLeft: 12,
+        },
+        kicker: {
+          fontFamily: TYPE.sans,
+          fontSize: 10,
+          fontWeight: '700',
+          letterSpacing: 1.2,
+          textTransform: 'uppercase',
+          color: UI.blue,
+          marginBottom: 4,
+        },
         title: {
           fontFamily: TYPE.medium,
-          fontSize: 13,
-          fontWeight: '600',
+          fontSize: 24,
+          lineHeight: 29,
+          fontWeight: '700',
           color: UI.text,
         },
         sub: {
           fontFamily: TYPE.sans,
-          fontSize: 11,
+          fontSize: 13,
+          lineHeight: 18,
           color: UI.muted,
-          marginBottom: 14,
+          marginBottom: 18,
+        },
+        sectionLabel: {
+          fontFamily: TYPE.medium,
+          fontSize: 11,
+          fontWeight: '700',
+          letterSpacing: 0.8,
+          textTransform: 'uppercase',
+          color: UI.faint,
+          marginBottom: 8,
+          marginTop: 6,
+        },
+        countPill: {
+          minHeight: 34,
+          borderRadius: 17,
+          paddingHorizontal: 12,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: 'rgba(78, 139, 255, 0.12)',
+          borderWidth: 1,
+          borderColor: 'rgba(78, 139, 255, 0.24)',
+        },
+        countPillText: {
+          fontFamily: TYPE.sans,
+          fontSize: 11,
+          fontWeight: '600',
+          color: UI.text,
         },
         card: {
-          borderRadius: 16,
-          padding: 12,
-          marginBottom: 12,
+          borderRadius: 18,
+          padding: 14,
+          marginBottom: 14,
           backgroundColor: UI.panel,
           borderWidth: 1,
-          borderColor: UI.border,
+          borderColor: 'rgba(255, 255, 255, 0.12)',
+        },
+        rhythmCard: {
+          borderRadius: 18,
+          padding: 14,
+          marginBottom: 14,
+          backgroundColor: 'rgba(78, 139, 255, 0.10)',
+          borderWidth: 1,
+          borderColor: 'rgba(78, 139, 255, 0.22)',
+        },
+        rhythmTop: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 8,
+          marginBottom: 8,
+        },
+        rhythmTitle: {
+          flex: 1,
+          fontFamily: TYPE.medium,
+          fontSize: 14,
+          fontWeight: '600',
+          color: UI.text,
+        },
+        rhythmMeta: {
+          fontFamily: TYPE.sans,
+          fontSize: 11,
+          lineHeight: 16,
+          color: UI.muted,
+          marginBottom: 10,
         },
         top: {
           flexDirection: 'row',
@@ -304,8 +454,8 @@ export default function TasksScreen() {
           marginBottom: 10,
         },
         summaryPill: {
-          paddingHorizontal: 9,
-          paddingVertical: 5,
+          paddingHorizontal: 10,
+          paddingVertical: 6,
           borderRadius: 999,
           overflow: 'hidden',
           fontFamily: TYPE.sans,
@@ -393,16 +543,24 @@ export default function TasksScreen() {
           color: UI.muted,
         },
         empty: {
-          borderRadius: 16,
-          padding: 16,
+          borderRadius: 18,
+          padding: 18,
           backgroundColor: UI.panel,
           borderWidth: 1,
           borderColor: UI.border,
         },
         emptyText: {
-          fontFamily: TYPE.sans,
-          fontSize: 14,
+          fontFamily: TYPE.medium,
+          fontSize: 15,
+          fontWeight: '600',
           color: UI.text,
+        },
+        emptySub: {
+          fontFamily: TYPE.sans,
+          fontSize: 12,
+          lineHeight: 17,
+          color: UI.muted,
+          marginTop: 6,
         },
         message: {
           fontFamily: TYPE.sans,
@@ -462,20 +620,76 @@ export default function TasksScreen() {
         <Pressable style={stylesThemed.back} hitSlop={12} onPress={() => router.back()}>
           <Feather name="arrow-left" size={18} color={UI.text} />
         </Pressable>
-        <Text style={stylesThemed.title}>Manage Tasks</Text>
+        <View style={stylesThemed.headerText}>
+          <Text style={stylesThemed.kicker}>Review surface</Text>
+          <Text style={stylesThemed.title}>All tasks</Text>
+        </View>
+        <View style={stylesThemed.countPill}>
+          <Text style={stylesThemed.countPillText}>{visibleItemCount}</Text>
+        </View>
       </View>
 
-      <Text style={stylesThemed.sub}>Keep the focus list clean without changing the flow.</Text>
+      <Text style={stylesThemed.sub}>Review what is left. Pick what matters, then return to your next move.</Text>
       {message ? <Text style={stylesThemed.message}>{message}</Text> : null}
 
-      {isLoading ? (
+      {isLoading && hasLoaded ? <Text style={stylesThemed.message}>Refreshing...</Text> : null}
+
+      {!hasLoaded && isLoading ? (
         <ActivityIndicator color={UI.blue} />
-      ) : tasks.length === 0 ? (
+      ) : hasLoaded && visibleItemCount === 0 ? (
         <View style={stylesThemed.empty}>
-          <Text style={stylesThemed.emptyText}>No active tasks right now.</Text>
+          <Text style={stylesThemed.emptyText}>Nothing waiting right now.</Text>
+          <Text style={stylesThemed.emptySub}>Your next move will appear when there is something ready.</Text>
         </View>
       ) : (
-        tasks.map((task, index) => (
+        reviewRows.map((row, index) => {
+          if (row.kind === 'section') {
+            return (
+              <Text key={`section-${row.id}`} style={stylesThemed.sectionLabel}>
+                {row.title}
+              </Text>
+            );
+          }
+
+          if (row.kind === 'rhythm') {
+            const rhythm = row.rhythm;
+            return (
+              <View key={stableItemKey(rhythm, 'due-rhythm', index)} style={stylesThemed.rhythmCard}>
+                <View style={stylesThemed.rhythmTop}>
+                  <Feather name="repeat" size={15} color={UI.blue} />
+                  <Text style={stylesThemed.rhythmTitle} numberOfLines={2}>
+                    {rhythm.title?.trim() || 'Due rhythm'}
+                  </Text>
+                </View>
+                <Text style={stylesThemed.rhythmMeta}>Ready now. Complete it here or return to Home.</Text>
+                <View style={stylesThemed.actions}>
+                  <Pressable
+                    style={[stylesThemed.action, stylesThemed.actionPrimary]}
+                    onPress={async () => {
+                      try {
+                        const result = await completeTaskLocalFirst(rhythm.id, user.id);
+                        setDueRhythms((items) => items.filter((item) => item.id !== rhythm.id));
+                        if (!result?.alreadyCompleted) {
+                          void trackWorkActivity('task_completed', { userId: user?.id, momentum: result?.momentum });
+                        }
+                        void refreshWidgetSnapshotForUser(user.id, { source: 'tasks_rhythm_complete' });
+                      } catch (error) {
+                        if (__DEV__) {
+                          console.warn('[tasks] rhythm complete failed:', error.message ?? error);
+                        }
+                        setMessage("Saved on this device. Will sync when you're online.");
+                      }
+                    }}>
+                    <Text style={stylesThemed.actionText}>Complete</Text>
+                  </Pressable>
+                </View>
+              </View>
+            );
+          }
+
+          const task = row.task;
+          const taskIndex = tasks.findIndex((item) => item.id === task.id);
+          return (
           <View key={stableItemKey(task, 'task-manager', index)} style={stylesThemed.card}>
             <View style={stylesThemed.top}>
               <Pressable
@@ -494,18 +708,18 @@ export default function TasksScreen() {
               </Pressable>
               <Pressable
                 style={stylesThemed.iconButton}
-                disabled={index === 0}
+                disabled={taskIndex === 0}
                 onPress={() => moveTask(task.id, -1)}>
-                <Feather name="arrow-up" size={14} color={index === 0 ? UI.faint : UI.muted} />
+                <Feather name="arrow-up" size={14} color={taskIndex === 0 ? UI.faint : UI.muted} />
               </Pressable>
               <Pressable
                 style={stylesThemed.iconButton}
-                disabled={index === tasks.length - 1}
+                disabled={taskIndex === tasks.length - 1}
                 onPress={() => moveTask(task.id, 1)}>
                 <Feather
                   name="arrow-down"
                   size={14}
-                  color={index === tasks.length - 1 ? UI.faint : UI.muted}
+                  color={taskIndex === tasks.length - 1 ? UI.faint : UI.muted}
                 />
               </Pressable>
             </View>
@@ -752,7 +966,8 @@ export default function TasksScreen() {
               </Pressable>
             </View>
           </View>
-        ))
+          );
+        })
       )}
       </ScrollView>
       <Modal

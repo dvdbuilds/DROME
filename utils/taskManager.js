@@ -300,6 +300,15 @@ function dedupeQueueItems(items) {
   return dedupeByStableId(items, { entity: 'tasks' });
 }
 
+function isActiveReviewTask(task = {}) {
+  const status = String(task.status ?? '').trim().toLowerCase();
+  return !(
+    task.deleted_at ||
+    task.archived_at ||
+    ['completed', 'complete', 'done', 'archived', 'deleted'].includes(status)
+  );
+}
+
 function sortQueueItems(items, session) {
   return [...items].filter(isExecutableQueueItem).sort(
     (a, b) => scoreTask(b, session?.profile, session) - scoreTask(a, session?.profile, session),
@@ -597,6 +606,103 @@ export async function getExecutionQueue(userId, options = {}) {
   }
 
   return localQueue;
+}
+
+export async function getTaskReviewItems(userId, options = {}) {
+  if (!userId) {
+    return [];
+  }
+
+  const localTaskState = await getLocalTasks(userId);
+  const localReviewTasks = localTaskState.tasks
+    .filter(isActiveReviewTask)
+    .map((task) => ({ ...task, type: 'task', source: task.source ?? 'task' }));
+
+  if (options.localOnly) {
+    if (__DEV__) {
+      console.log('[tasks-review] local summary', {
+        taskCount: localReviewTasks.length,
+        hiddenLocalCount: localTaskState.allLocalItems.length - localReviewTasks.length,
+      });
+    }
+    return dedupeByStableId(localReviewTasks, { entity: 'tasks' });
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('tasks')
+      .select('*')
+      .eq('user_id', userId)
+      .eq('status', 'active');
+
+    if (error) {
+      throw error;
+    }
+
+    const localByRemote = new Map(
+      localTaskState.allLocalItems
+        .map(materializeLocalItem)
+        .filter(
+          (task) => task?.remote_id && (task.sync_status !== 'synced' || task.deleted_at),
+        )
+        .map((task) => [task.remote_id, task]),
+    );
+
+    await Promise.all(
+      (data ?? [])
+        .filter((task) => !localByRemote.has(task.id))
+        .map((task) =>
+          saveLocalItem(LOCAL_COLLECTIONS.tasks, userId, task, {
+            local_id: task.id,
+            remote_id: task.id,
+            sync_status: 'synced',
+            prefix: 'task',
+          }).catch((error) => {
+            if (__DEV__) {
+              console.warn('[tasks-review] local cache write skipped:', error?.message ?? error);
+            }
+          }),
+        ),
+    );
+
+    const cloudIds = new Set((data ?? []).map((task) => task.id).filter(Boolean));
+    const localTasksToPreserve = localReviewTasks.filter((task) => {
+      if (!task.remote_id) {
+        return true;
+      }
+      if (task.sync_status !== 'synced') {
+        return true;
+      }
+      return !cloudIds.has(task.remote_id);
+    });
+
+    const mergedTasks = dedupeByStableId([
+      ...(data ?? [])
+        .map((task) => {
+          const mergedTask = localByRemote.get(task.id) ?? task;
+          return { ...mergedTask, type: 'task', source: mergedTask.source ?? 'task' };
+        })
+        .filter(isActiveReviewTask),
+      ...localTasksToPreserve,
+    ], { entity: 'tasks' });
+
+    if (__DEV__) {
+      console.log('[tasks-review] load summary', {
+        cloudTaskCount: data?.length ?? 0,
+        localTaskCount: localReviewTasks.length,
+        visibleTaskCount: mergedTasks.length,
+        hiddenLocalCount: localTaskState.allLocalItems.length - localReviewTasks.length,
+      });
+    }
+
+    return mergedTasks;
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[tasks-review] cloud fetch failed; using local tasks:', error?.message ?? error);
+    }
+  }
+
+  return dedupeByStableId(localReviewTasks, { entity: 'tasks' });
 }
 
 export async function getActiveQueue(userId, options = {}) {

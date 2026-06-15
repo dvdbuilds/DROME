@@ -272,6 +272,7 @@ export default function HomeScreen() {
   const [breakdownMessage, setBreakdownMessage] = useState(null);
   const [smartSelection, setSmartSelection] = useState(null);
   const [followUpSuggestion, setFollowUpSuggestion] = useState(null);
+  const [homeMenuOpen, setHomeMenuOpen] = useState(false);
   const deferTimers = useRef(new Map());
   const appStateRef = useRef(AppState.currentState);
   const sessionTrackedRef = useRef(false);
@@ -1178,6 +1179,46 @@ export default function HomeScreen() {
           borderWidth: 1,
           borderColor: UI.border,
         },
+        homeMenuBackdrop: {
+          ...StyleSheet.absoluteFillObject,
+          zIndex: 20,
+        },
+        homeMenuPanel: {
+          position: 'absolute',
+          top: insets.top + 54,
+          right: 20,
+          width: 184,
+          borderRadius: 16,
+          padding: 7,
+          backgroundColor: 'rgba(14, 18, 26, 0.98)',
+          borderWidth: 1,
+          borderColor: 'rgba(255, 255, 255, 0.13)',
+          shadowColor: '#000000',
+          shadowOpacity: 0.42,
+          shadowRadius: 22,
+          shadowOffset: { width: 0, height: 12 },
+          zIndex: 30,
+        },
+        homeMenuItem: {
+          minHeight: 42,
+          borderRadius: 11,
+          paddingHorizontal: 10,
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 9,
+        },
+        homeMenuItemText: {
+          fontFamily: TYPE.sans,
+          fontSize: 13,
+          fontWeight: '500',
+          color: UI.text,
+        },
+        homeMenuItemSub: {
+          fontFamily: TYPE.sans,
+          fontSize: 10,
+          color: UI.faint,
+          marginTop: 1,
+        },
         devSignOut: {
           height: 34,
           borderRadius: 17,
@@ -1943,7 +1984,12 @@ export default function HomeScreen() {
             <Pressable hitSlop={12} accessibilityLabel="Theme" style={stylesThemed.iconButton}>
               <Feather name={isDark ? 'sun' : 'moon'} size={16} color={UI.text} />
             </Pressable>
-            <Pressable hitSlop={12} accessibilityLabel="Settings" style={stylesThemed.iconButton}>
+            <Pressable
+              hitSlop={12}
+              accessibilityRole="button"
+              accessibilityLabel="Open Home menu"
+              style={stylesThemed.iconButton}
+              onPress={() => setHomeMenuOpen((open) => !open)}>
               <Feather name="menu" size={17} color={UI.text} />
             </Pressable>
           </View>
@@ -2319,6 +2365,32 @@ export default function HomeScreen() {
         ) : null}
         </Animated.View>
       </ScrollView>
+
+      {homeMenuOpen ? (
+        <>
+          <Pressable
+            accessibilityLabel="Close Home menu"
+            style={stylesThemed.homeMenuBackdrop}
+            onPress={() => setHomeMenuOpen(false)}
+          />
+          <View style={stylesThemed.homeMenuPanel}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Open all tasks"
+              style={stylesThemed.homeMenuItem}
+              onPress={() => {
+                setHomeMenuOpen(false);
+                router.push('/tasks');
+              }}>
+              <Feather name="list" size={16} color={UI.blue2} />
+              <View>
+                <Text style={stylesThemed.homeMenuItemText}>All tasks</Text>
+                <Text style={stylesThemed.homeMenuItemSub}>Review what is waiting</Text>
+              </View>
+            </Pressable>
+          </View>
+        </>
+      ) : null}
 
       <FloatingActionMenu
         onBrainDump={() => router.push('/brain-dump')}

@@ -2068,6 +2068,16 @@ export default function BrainDumpScreen() {
         });
       }
       const network = await NetInfo.fetch().catch(() => ({ isConnected: false }));
+      if (__DEV__) {
+        console.log('[brain-dump] save summary', {
+          extractedTaskCount: drafts.length,
+          selectedTaskCount: acceptedTasks.length,
+          savedTaskCount: savedTaskDraftIds.size,
+          duplicateSkippedCount: drafts.filter((draft) => draft.already_exists).length,
+          selectedRhythmCount: acceptedRhythms.length,
+          savedRhythmCount: savedRhythmDraftIds.size,
+        });
+      }
       if (draftSource === 'attachment_dump') {
         trackEvent('attachment_dump_submitted', {
           source: attachmentDraftSource ?? 'file',

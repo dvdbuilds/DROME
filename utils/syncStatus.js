@@ -46,6 +46,18 @@ function isUnsyncedQueueItem(item) {
   return item?.synced !== true;
 }
 
+function latestIso(values = []) {
+  const latest = values
+    .map((value) => {
+      const time = new Date(value ?? 0).getTime();
+      return Number.isFinite(time) ? time : 0;
+    })
+    .filter((time) => time > 0)
+    .sort((a, b) => b - a)[0];
+
+  return latest ? new Date(latest).toISOString() : null;
+}
+
 export async function getPendingSyncCounts() {
   try {
     const [
@@ -106,6 +118,57 @@ export async function getPendingSyncCounts() {
       pendingFlowStates: 0,
       pendingRhythms: 0,
     };
+  }
+}
+
+export async function getDevSyncDebugSnapshot(userId = null, options = {}) {
+  if (!__DEV__) {
+    return null;
+  }
+
+  try {
+    const [syncQueue, localTasks, localRhythms, lastSyncAt, lastError] = await Promise.all([
+      getSyncQueue().catch(() => []),
+      getLocalItems(LOCAL_COLLECTIONS.tasks, userId, { includeDeleted: true }).catch(() => []),
+      getLocalItems(LOCAL_COLLECTIONS.rhythms, userId, { includeDeleted: true }).catch(() => []),
+      AsyncStorage.getItem(LAST_SYNC_AT_KEY).catch(() => null),
+      AsyncStorage.getItem(LAST_SYNC_ERROR_KEY).catch(() => null),
+    ]);
+
+    const pendingOperations = syncQueue.filter(isPendingOperation);
+    const failedOperations = syncQueue.filter((operation) => operation?.status === 'failed');
+    const pendingTasks = localTasks.filter(isPendingRecord);
+    const pendingRhythms = localRhythms.filter(isPendingRecord);
+    const failedTasks = localTasks.filter((item) => item?.sync_status === 'failed');
+    const failedRhythms = localRhythms.filter((item) => item?.sync_status === 'failed');
+    const lastSyncAttemptAt = latestIso([
+      ...syncQueue.map((operation) => operation?.last_attempt_at),
+      ...localTasks.map((item) => item?.last_sync_attempt_at),
+      ...localRhythms.map((item) => item?.last_sync_attempt_at),
+      lastSyncAt,
+    ]);
+
+    const snapshot = {
+      pendingSyncOperationCount: pendingOperations.length,
+      failedSyncOperationCount: failedOperations.length,
+      taskPendingCount: pendingTasks.length,
+      taskFailedCount: failedTasks.length,
+      rhythmPendingCount: pendingRhythms.length,
+      rhythmFailedCount: failedRhythms.length,
+      lastSyncAttemptAt,
+      lastSyncAt,
+      lastError,
+      isSyncing,
+    };
+
+    if (options.log === true) {
+      console.log('[sync-cert] debug snapshot', snapshot);
+    }
+
+    return snapshot;
+  } catch (error) {
+    console.warn('[sync-cert] debug snapshot failed:', error?.message ?? error);
+    return null;
   }
 }
 

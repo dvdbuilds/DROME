@@ -22,6 +22,8 @@ function getShareIntentModuleJava(packageName) {
 
 import android.app.Activity;
 import android.content.ContentResolver;
+import android.content.Context;
+import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.content.Intent;
 import android.net.Uri;
@@ -45,15 +47,24 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
+import org.json.JSONObject;
+
 public class DromeShareIntentModule extends ReactContextBaseJavaModule implements ActivityEventListener {
   private static final String EVENT_NAME = "DromeShareIntentReceived";
   private static final int MAX_FILE_TEXT_BYTES = 128 * 1024;
+  private static final String PREFS_NAME = "drome_share_capture";
+  private static final String PREF_PENDING_SHARE = "pending_share_payload_v1";
+  private static final String PREF_PENDING_SIGNATURE = "pending_share_signature_v1";
   private Intent pendingShareIntent = null;
   private String lastConsumedSignature = null;
 
   public DromeShareIntentModule(ReactApplicationContext reactContext) {
     super(reactContext);
     reactContext.addActivityEventListener(this);
+    Activity activity = getCurrentActivity();
+    if (activity != null) {
+      persistShareIntent(activity.getIntent());
+    }
   }
 
   @NonNull
@@ -72,16 +83,40 @@ public class DromeShareIntentModule extends ReactContextBaseJavaModule implement
 
     WritableMap payload = extractSharePayload(intent);
     String signature = shareSignature(intent);
+    if (payload != null) {
+      persistShareIntent(intent);
+    }
     if (payload != null && signature != null && signature.equals(lastConsumedSignature)) {
-      promise.resolve(null);
-      return;
+      CachedSharePayload cached = readCachedSharePayload();
+      if (cached == null || signature.equals(cached.signature)) {
+        promise.resolve(null);
+        return;
+      }
     }
 
     if (payload != null) {
       lastConsumedSignature = signature;
+      clearCachedSharePayload(signature);
+      pendingShareIntent = null;
+      promise.resolve(payload);
+      return;
     }
+
+    CachedSharePayload cached = readCachedSharePayload();
+    if (cached != null) {
+      if (cached.signature != null && cached.signature.equals(lastConsumedSignature)) {
+        promise.resolve(null);
+        return;
+      }
+      lastConsumedSignature = cached.signature;
+      clearCachedSharePayload(cached.signature);
+      pendingShareIntent = null;
+      promise.resolve(cached.payload);
+      return;
+    }
+
     pendingShareIntent = null;
-    promise.resolve(payload);
+    promise.resolve(null);
   }
 
   @ReactMethod
@@ -102,6 +137,11 @@ public class DromeShareIntentModule extends ReactContextBaseJavaModule implement
     }
 
     pendingShareIntent = intent;
+    persistShareIntent(intent);
+    Activity activity = getCurrentActivity();
+    if (activity != null) {
+      activity.setIntent(intent);
+    }
     getReactApplicationContext()
       .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
       .emit(EVENT_NAME, payload);
@@ -161,6 +201,134 @@ public class DromeShareIntentModule extends ReactContextBaseJavaModule implement
     } else {
       payload.putString(key, value);
     }
+  }
+
+  private boolean persistShareIntent(Intent intent) {
+    JSONObject json = extractSharePayloadJson(intent);
+    String signature = shareSignature(intent);
+    if (json == null || signature == null) {
+      return false;
+    }
+
+    SharedPreferences.Editor editor = getReactApplicationContext()
+      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit();
+    editor.putString(PREF_PENDING_SHARE, json.toString());
+    editor.putString(PREF_PENDING_SIGNATURE, signature);
+    return editor.commit();
+  }
+
+  private CachedSharePayload readCachedSharePayload() {
+    SharedPreferences prefs = getReactApplicationContext()
+      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    String raw = prefs.getString(PREF_PENDING_SHARE, null);
+    String signature = prefs.getString(PREF_PENDING_SIGNATURE, null);
+    if (raw == null) {
+      return null;
+    }
+
+    try {
+      JSONObject json = new JSONObject(raw);
+      WritableMap payload = Arguments.createMap();
+      putNullableString(payload, "source", jsonStringOrNull(json, "source"));
+      putNullableString(payload, "text", jsonStringOrNull(json, "text"));
+      putNullableString(payload, "subject", jsonStringOrNull(json, "subject"));
+      putNullableString(payload, "title", jsonStringOrNull(json, "title"));
+      putNullableString(payload, "url", jsonStringOrNull(json, "url"));
+      payload.putBoolean("hasFile", json.optBoolean("hasFile", false));
+      payload.putBoolean("fileTextExtracted", json.optBoolean("fileTextExtracted", false));
+      putNullableString(payload, "fileUnsupportedReason", jsonStringOrNull(json, "fileUnsupportedReason"));
+      putNullableString(payload, "fileName", jsonStringOrNull(json, "fileName"));
+      putNullableString(payload, "mimeType", jsonStringOrNull(json, "mimeType"));
+      if (json.isNull("fileSize")) {
+        payload.putNull("fileSize");
+      } else {
+        payload.putDouble("fileSize", json.optDouble("fileSize"));
+      }
+      payload.putBoolean("truncated", json.optBoolean("truncated", false));
+      CachedSharePayload cached = new CachedSharePayload();
+      cached.payload = payload;
+      cached.signature = signature;
+      return cached;
+    } catch (Exception ignored) {
+      clearCachedSharePayload(signature);
+      return null;
+    }
+  }
+
+  private void clearCachedSharePayload(String signature) {
+    SharedPreferences prefs = getReactApplicationContext()
+      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    String cachedSignature = prefs.getString(PREF_PENDING_SIGNATURE, null);
+    if (signature != null && cachedSignature != null && !signature.equals(cachedSignature)) {
+      return;
+    }
+    prefs.edit()
+      .remove(PREF_PENDING_SHARE)
+      .remove(PREF_PENDING_SIGNATURE)
+      .commit();
+  }
+
+  private JSONObject extractSharePayloadJson(Intent intent) {
+    if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) {
+      return null;
+    }
+
+    String type = intent.getType();
+    Uri streamUri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+    boolean hasStream = streamUri != null;
+    if (!hasStream && (type == null || !type.startsWith("text/"))) {
+      return null;
+    }
+
+    CharSequence textExtra = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+    CharSequence subjectExtra = intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT);
+    CharSequence titleExtra = intent.getCharSequenceExtra(Intent.EXTRA_TITLE);
+    String dataString = intent.getDataString();
+    FileShareData fileData = hasStream ? readSharedFile(streamUri, type) : null;
+    String combinedText = combineSharedText(
+      titleExtra != null ? titleExtra.toString() : null,
+      textExtra != null ? textExtra.toString() : null,
+      fileData != null ? fileData.text : null
+    );
+
+    try {
+      JSONObject json = new JSONObject();
+      putNullableJsonString(json, "source", "android_share");
+      putNullableJsonString(json, "text", combinedText);
+      putNullableJsonString(json, "subject", subjectExtra != null ? subjectExtra.toString() : null);
+      putNullableJsonString(json, "title", titleExtra != null ? titleExtra.toString() : null);
+      putNullableJsonString(json, "url", dataString);
+      json.put("hasFile", hasStream);
+      json.put("fileTextExtracted", fileData != null && fileData.textExtracted);
+      putNullableJsonString(json, "fileUnsupportedReason", fileData != null ? fileData.unsupportedReason : null);
+      putNullableJsonString(json, "fileName", fileData != null ? fileData.fileName : null);
+      putNullableJsonString(json, "mimeType", fileData != null ? fileData.mimeType : type);
+      if (fileData != null && fileData.fileSize != null) {
+        json.put("fileSize", fileData.fileSize.doubleValue());
+      } else {
+        json.put("fileSize", JSONObject.NULL);
+      }
+      json.put("truncated", fileData != null && fileData.truncated);
+      return json;
+    } catch (Exception ignored) {
+      return null;
+    }
+  }
+
+  private void putNullableJsonString(JSONObject json, String key, String value) throws Exception {
+    if (value == null) {
+      json.put(key, JSONObject.NULL);
+    } else {
+      json.put(key, value);
+    }
+  }
+
+  private String jsonStringOrNull(JSONObject json, String key) {
+    if (json == null || json.isNull(key)) {
+      return null;
+    }
+    return json.optString(key, null);
   }
 
   private FileShareData readSharedFile(Uri uri, String intentType) {
@@ -313,6 +481,11 @@ public class DromeShareIntentModule extends ReactContextBaseJavaModule implement
       + String.valueOf(dataString)
       + "|"
       + String.valueOf(streamUri);
+  }
+
+  private static class CachedSharePayload {
+    WritableMap payload = null;
+    String signature = null;
   }
 
   private static class FileShareData {

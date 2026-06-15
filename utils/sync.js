@@ -32,6 +32,7 @@ let unsubscribeNetInfo = null;
 let listenersInitialized = false;
 let taskDefined = false;
 let lastReconnectSyncAt = 0;
+let syncQueuePromise = null;
 
 function createId() {
   if (typeof Crypto.randomUUID === 'function') {
@@ -562,7 +563,7 @@ async function processRemoteUpdate(operation) {
     return;
   }
 
-  let payload = stripLocalFields({ ...(local.data ?? {}), ...(operation.payload ?? {}) });
+  let payload = stripLocalFields({ ...(operation.payload ?? {}), ...(local.data ?? {}) });
   delete payload.id;
   delete payload.user_id;
   payload = normalizePayloadForTable(table, payload);
@@ -896,7 +897,7 @@ export async function pruneQueues() {
   }
 }
 
-export async function processSyncQueue() {
+async function processSyncQueueInternal() {
   try {
     if (!(await isOnline())) {
       return { ok: true, synced: 0 };
@@ -929,6 +930,17 @@ export async function processSyncQueue() {
   }
 }
 
+export async function processSyncQueue() {
+  if (syncQueuePromise) {
+    return syncQueuePromise;
+  }
+
+  syncQueuePromise = processSyncQueueInternal().finally(() => {
+    syncQueuePromise = null;
+  });
+  return syncQueuePromise;
+}
+
 export async function pruneSyncQueue() {
   const queue = await getSyncQueue();
   const cutoff = Date.now() - SEVEN_DAYS_MS;
@@ -945,7 +957,7 @@ function remoteIsNewer(remote, local) {
   const remoteUpdated = new Date(remote?.updated_at ?? remote?.created_at ?? 0).getTime();
   const localData = materializeLocalItem(local);
   const localUpdated = new Date(localData?.updated_at ?? local?.updated_at ?? localData?.created_at ?? 0).getTime();
-  return remoteUpdated >= localUpdated;
+  return remoteUpdated > localUpdated;
 }
 
 async function restoreCollectionFromSupabase({ userId, table, collectionKey, prefix }) {
@@ -965,7 +977,7 @@ async function restoreCollectionFromSupabase({ userId, table, collectionKey, pre
   for (const remote of data ?? []) {
     const local = localByRemote.get(remote.id);
     const localPending = local && local.sync_status !== 'synced';
-    if (localPending && !remoteIsNewer(remote, local)) {
+    if (localPending) {
       continue;
     }
 
@@ -987,8 +999,10 @@ async function restoreCollectionFromSupabase({ userId, table, collectionKey, pre
   };
 }
 
-async function requeuePendingLocalCreates({ userId, collectionKey, entity }) {
-  const localItems = await getLocalItems(collectionKey, userId, { includeDeleted: false });
+async function requeuePendingLocalOperations({ userId, collectionKey, entity }) {
+  const localItems = await getLocalItems(collectionKey, userId, { includeDeleted: true });
+  const queue = await getSyncQueue();
+  const table = tableForEntity(entity);
   let queued = 0;
 
   for (const local of localItems) {
@@ -996,8 +1010,26 @@ async function requeuePendingLocalCreates({ userId, collectionKey, entity }) {
       continue;
     }
 
+    const hasPendingOperation = queue.some(
+      (operation) =>
+        operation.entity === entity &&
+        operation.status !== 'synced' &&
+        (operation.local_id === local.local_id ||
+          (local.remote_id && operation.remote_id === local.remote_id)),
+    );
+    if (hasPendingOperation) {
+      continue;
+    }
+
+    let type = `create_${entity}`;
+    if (local.deleted_at) {
+      type = `delete_${entity}`;
+    } else if (local.remote_id && table && (await remoteRecordExists(table, local.remote_id, userId))) {
+      type = `update_${entity}`;
+    }
+
     await enqueueSyncOperation({
-      type: `create_${entity}`,
+      type,
       entity,
       local_id: local.local_id,
       remote_id: local.remote_id ?? null,
@@ -1045,12 +1077,12 @@ export async function restoreCloudData(userId) {
     void restoreGlobalProgress(userId);
 
     const [queuedTasks, queuedRhythms] = await Promise.all([
-      requeuePendingLocalCreates({
+      requeuePendingLocalOperations({
         userId,
         collectionKey: LOCAL_COLLECTIONS.tasks,
         entity: 'task',
       }),
-      requeuePendingLocalCreates({
+      requeuePendingLocalOperations({
         userId,
         collectionKey: LOCAL_COLLECTIONS.rhythms,
         entity: 'rhythm',

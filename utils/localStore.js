@@ -243,6 +243,22 @@ export async function enqueueSyncOperation(operation) {
   );
 
   if (duplicatePending) {
+    if (nextOperation.type.startsWith('update_')) {
+      const mergedOperation = {
+        ...duplicatePending,
+        payload: {
+          ...(duplicatePending.payload ?? {}),
+          ...(nextOperation.payload ?? {}),
+        },
+        status: 'pending',
+        error: null,
+      };
+      await writeSyncQueue(
+        queue.map((item) => (item.id === duplicatePending.id ? mergedOperation : item)),
+      );
+      return mergedOperation;
+    }
+
     if (__DEV__ && nextOperation.type === 'create_task') {
       if (__DEV__) console.log('[task-sync] skipped duplicate queued create_task id', nextOperation.remote_id ?? nextOperation.payload?.id ?? null);
     }

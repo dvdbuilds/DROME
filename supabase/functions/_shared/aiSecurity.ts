@@ -198,6 +198,24 @@ export function validateAiRequestBody(
 export async function getVerifiedAiPlan(userId: string, supabase: SupabaseLike | null): Promise<Plan> {
   if (!userId || !supabase) return 'free';
   try {
+    const premiumEntitlementId = Deno.env.get('REVENUECAT_PREMIUM_ENTITLEMENT_ID') ?? 'premium';
+    const { data: entitlementData, error: entitlementError } = await supabase
+      .from('user_entitlements')
+      .select('is_premium, expiration_at, status')
+      .eq('user_id', userId)
+      .eq('entitlement_id', premiumEntitlementId)
+      .eq('is_premium', true)
+      .maybeSingle();
+
+    if (!entitlementError && entitlementData?.is_premium === true) {
+      const entitlementExpiresAt = entitlementData?.expiration_at
+        ? new Date(String(entitlementData.expiration_at)).getTime()
+        : null;
+      const entitlementActive =
+        entitlementExpiresAt == null || (Number.isFinite(entitlementExpiresAt) && entitlementExpiresAt > Date.now());
+      if (entitlementActive) return 'premium';
+    }
+
     const { data, error } = await supabase
       .from('users')
       .select('subscription, subscription_expires_at')

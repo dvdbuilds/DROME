@@ -166,6 +166,29 @@ async function getSupabaseAdminPremiumStatus(userId) {
   }
 
   try {
+    const { data: entitlementData, error: entitlementError } = await supabase
+      .from('user_entitlements')
+      .select('is_premium, expiration_at, status')
+      .eq('user_id', userId)
+      .eq('entitlement_id', PREMIUM_ENTITLEMENT)
+      .eq('is_premium', true)
+      .maybeSingle();
+
+    if (!entitlementError && entitlementData?.is_premium === true) {
+      const entitlementExpiresAt = entitlementData?.expiration_at
+        ? new Date(entitlementData.expiration_at).getTime()
+        : null;
+      const entitlementActive =
+        entitlementExpiresAt == null || (Number.isFinite(entitlementExpiresAt) && entitlementExpiresAt > Date.now());
+      if (entitlementActive) {
+        return {
+          isPremium: true,
+          premiumSource: PREMIUM_SOURCE.revenuecat,
+          profile: null,
+        };
+      }
+    }
+
     // users.subscription must be admin-controlled. Client RLS should prevent
     // normal users from updating subscription/subscription_expires_at directly.
     const { data, error } = await supabase

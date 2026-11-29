@@ -1,105 +1,82 @@
 # DROME
 
-Mobile-first productivity app built with Expo, React Native, and TypeScript.
+DROME is a productivity app for people who procrastinate. It isn't a to-do list. It shows you **one task at a time**, the next thing you should actually do, and helps you start it.
 
-## Philosophy
+You dump everything on your mind (typed or spoken), DROME turns it into tasks, and the home screen only ever shows the next one.
 
-Low friction, calm UX, minimal surface area, AI-assisted workflows, and a structure that scales with a solo developer.
+**Status:** paused (June 2026). The core loop works on Android. It needs UI polish and a final security pass before a public launch. Landing page: [dromeapp.com](https://dromeapp.com)
 
-## Prerequisites
+## What it does
 
-- Node.js 20+
-- npm or yarn
-- [Expo Go](https://expo.dev/go) or a [development build](https://docs.expo.dev/develop/development-builds/introduction/)
+- **Brain Dump:** type or say everything on your mind and AI splits it into separate, actionable tasks. Things that aren't really tasks get filtered out.
+- **One task at a time:** the home screen shows only the next action, not a list.
+- **Task breakdowns:** if a task feels too big, DROME breaks it into smaller first steps. You can tap "try another way" for a different breakdown.
+- **Rhythms:** recurring habits measured by consistency rate instead of streaks, so missing one day doesn't reset you to zero.
+- **Momentum and re-entry:** helps you get back on track after a day off without guilt.
+- **Flow State:** a focus mode with focus sounds.
+- **CIRCLE:** public or private accountability rooms where people commit to tasks together.
+- **Android widget and quick capture:** see and complete your next task from the home screen, or share text into DROME from other apps.
+- **Works offline:** everything saves locally first and syncs to Supabase when you're back online.
 
-## Setup
+## How the AI works
 
-1. Install dependencies:
+- All Claude calls happen inside **Supabase Edge Functions**, never in the app. The API keys stay on the server and can't be pulled out of the app bundle.
+- Separate functions handle Brain Dump extraction, task breakdowns, rhythm parsing, image/attachment analysis and voice transcription (Whisper).
+- AI usage is **rate limited per user** in the database, so one person can't run up the API bill.
+- With no connection, Brain Dump falls back to **on-device parsing** with compromise.js.
+- When a user corrects a task's predicted category, the correction is saved. A weekly GitHub Actions job retrains a small classifier (TF-IDF + logistic regression) from those corrections and only uploads it if it passes validation.
 
-   ```bash
-   npm install
-   ```
+## Stack
 
-   Prefer aligning native module versions with the SDK:
+| Part | Tech |
+| --- | --- |
+| App | React Native, Expo (Expo Router), TypeScript / JavaScript |
+| Backend | Supabase: PostgreSQL, auth (email, Apple, Google), row-level security, Edge Functions |
+| AI | Claude API, OpenAI Whisper, compromise.js on-device |
+| Payments | RevenueCat |
+| Monitoring | Sentry, PostHog |
+| ML pipeline | Python, scikit-learn, GitHub Actions |
 
-   ```bash
-   npx expo install
-   ```
+## How I built it
 
-2. Copy environment template:
-
-   ```bash
-   cp .env.example .env
-   ```
-
-3. Add app icons under `assets/images/` (see `app.json` paths) if not already present.
-
-4. Start the dev server:
-
-   ```bash
-   npx expo start
-   ```
+I wrote the product spec myself: what DROME is, every feature and the rules for how it should behave. I wrote it with Claude, and it's in `docs/DROME_TECHNICAL_BIBLE.md`. Most of the backend was built with OpenAI Codex working from that spec. I then moved to Claude Code to review it, tighten security and redo the UI.
 
 ## Project structure
 
-| Path | Purpose |
-|------|---------|
-| `app/` | Expo Router routes and layouts |
-| `components/` | Reusable UI and providers |
-| `utils/` | Pure helpers, env, i18n |
-| `services/` | App services (Supabase, analytics, notifications) |
-| `ai/` | On-device NLP and future AI helpers |
-| `models/` | Shared types and schemas |
-| `integrations/` | Third-party adapters |
-| `scripts/` | Maintenance scripts |
-| `supabase/functions/` | Edge functions |
-| `assets/` | Images, fonts, static files |
+| Path | What's in it |
+| --- | --- |
+| `app/` | Screens and navigation (Expo Router) |
+| `components/` | Reusable UI |
+| `services/` | Supabase, sync, notifications, analytics |
+| `ai/` | On-device parsing, breakdowns, task selection |
+| `utils/` | Helpers, auth, i18n |
+| `plugins/` | Custom Expo config plugins for the Android widget and share capture |
+| `supabase/` | Database schema, RLS policies, migrations and Edge Functions |
+| `scripts/` | The retraining pipeline (Python) |
+| `docs/` | The technical bible, release checklist, offline sync tests and setup guides |
 
-Path alias: `@/*` → project root (see `tsconfig.json`).
+## Running it
 
-## Scripts
+You'll need Node 20+ and a Supabase project.
 
-| Command | Description |
-|---------|-------------|
-| `npm start` | Start Expo dev server |
-| `npm run ios` | Open iOS simulator |
-| `npm run android` | Open Android emulator |
-| `npm run lint` | Run ESLint |
-| `npm run typecheck` | Run TypeScript |
+1. `npm install`
+2. `cp .env.example .env` and fill in your Supabase URL and anon key
+3. Run `supabase/schema.sql` in the Supabase SQL editor, then the files in `supabase/migrations/`
+4. Deploy the Edge Functions and set their secrets (see `docs/ai-edge-functions.md`)
+5. `npx expo start`
 
-## Native builds
+Notifications, background sync and the widget need a development build, not Expo Go. Full release steps are in `docs/production-beta-readiness.md`.
 
-Sentry is configured via the `@sentry/react-native/expo` plugin in `app.json`. Update `organization` and `project` to match your Sentry project before running `eas build`.
+| Command | What it does |
+| --- | --- |
+| `npm start` | Start the Expo dev server |
+| `npm run android` | Run on Android |
+| `npm run lint` | ESLint |
+| `npm run typecheck` | TypeScript check |
 
-Background fetch and push notifications require a development build (not Expo Go).
+## What's left
 
-## Supabase
-
-1. Copy `.env.example` to `.env` and set `EXPO_PUBLIC_SUPABASE_ANON_KEY`.
-2. Run `supabase/schema.sql` in the [Supabase SQL Editor](https://supabase.com/dashboard/project/_/sql) for your project.
-3. Import the client anywhere:
-
-   ```ts
-   import { supabase } from '@/utils/supabase';
-   ```
-
-`breakdown_cache` is a shared read-only table from the client (writes use the service role via Edge Functions).
-
-Run `supabase/migrations/002_auth_account_deletion.sql` after the main schema for account deletion and OAuth-related policies.
-
-### Auth
-
-- `utils/auth.js` — sign up/in, OAuth (Apple, Google), sign out, account deletion
-- `utils/AuthContext.js` — session state, profile, redirects to `/(onboarding)` when signed out
-
-Configure OAuth redirect URL in Supabase Dashboard → Authentication → URL Configuration:
-
-- `drome://`
-
-Enable Apple and Google providers in Authentication → Providers.
-
-## Bundle identifiers
-
-- iOS: `com.dvdbuilds.drome`
-- Android: `com.dvdbuilds.drome`
-- Deep link scheme: `drome://`
+- UI polish across the main screens
+- A final security review before launch
+- iOS build and App Store assets
+- Making the retrained classifier actually used by the app
